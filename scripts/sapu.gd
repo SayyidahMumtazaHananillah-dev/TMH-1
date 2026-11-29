@@ -1,11 +1,16 @@
 extends Node3D
 
-@export var jarak_pukul: float = 3.0
+@export var jarak_pukul: float = 3.5
+@export var durasi_stun_guru: float = 30.0
 
 var _punya_sapu: bool = false
 var _pemegang: Node3D = null
 var _kecepatan_lempar: Vector3 = Vector3.ZERO
 var _sedang_terlempar: bool = false
+
+func _ready() -> void:
+	if not is_in_group("sapu"):
+		add_to_group("sapu")
 
 func interact() -> void:
 	if _punya_sapu:
@@ -49,17 +54,31 @@ func _physics_process(delta: float) -> void:
 		_lepas_dari_tangan()
 
 func _ayunkan_sapu() -> void:
-	var guru := get_tree().get_first_node_in_group("guru") as Node3D
-	if guru == null:
+	var gurus := get_tree().get_nodes_in_group("guru")
+	if gurus.is_empty():
 		print("🧹 Sapu diayunkan, tapi tidak ada guru di dekat sini.")
 		return
 
-	var jarak := _pemegang.global_position.distance_to(guru.global_position)
-	if jarak <= jarak_pukul and guru.has_method("kena_sapu"):
-		guru.kena_sapu()
-		print("💥 Guru kena pukul sapu!")
+	var kena := false
+	var jarak_terdekat := 999.0
+	for g in gurus:
+		if not (g is Node3D):
+			continue
+		var guru := g as Node3D
+		var jarak := _pemegang.global_position.distance_to(guru.global_position)
+		jarak_terdekat = minf(jarak_terdekat, jarak)
+		if jarak <= jarak_pukul:
+			if guru.has_method("kena_sapu"):
+				guru.kena_sapu(durasi_stun_guru)
+				kena = true
+			elif guru.has_method("stun"):
+				guru.stun(durasi_stun_guru)
+				kena = true
+
+	if kena:
+		print("💥 Guru kena pukul sapu! Pingsan %.0f detik!" % durasi_stun_guru)
 	else:
-		print("🧹 Sapu diayunkan meleset (jarak ke guru: %.1f m)." % snapped(jarak, 0.1))
+		print("🧹 Sapu diayunkan meleset (jarak ke guru: %.1f m)." % snapped(jarak_terdekat, 0.1))
 
 func _lepas_dari_tangan() -> void:
 	_punya_sapu = false

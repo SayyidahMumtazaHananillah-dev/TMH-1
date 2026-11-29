@@ -5,7 +5,7 @@
 
 [sub_resource type="CylinderShape3D" id="CylinderShape3D_rekel"]
 height = 34.751465
-radius = 0.99853516
+radius = 2.2
 
 [node name="sapu" type="StaticBody3D" unique_id=23205834]
 script = ExtResource("1_ylcpj")

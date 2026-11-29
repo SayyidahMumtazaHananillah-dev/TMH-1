@@ -12,6 +12,8 @@ var _cooldown_ambil_timer: float = 0.0
 var _pemegang: Node3D = null
 
 func _ready() -> void:
+	if not is_in_group("bola"):
+		add_to_group("bola")
 	contact_monitor = true
 	max_contacts_reported = max(max_contacts_reported, 4)
 	continuous_cd = true
@@ -122,5 +124,8 @@ func _on_body_entered(body: Node) -> void:
 	_cooldown_suara_timer = cooldown_suara
 	print("🔊 BUK! Bola memantul di lantai, menarik perhatian guru!")
 	var guru := get_tree().get_first_node_in_group("guru")
-	if guru and guru.has_method("dengar_alarm"):
-		guru.dengar_alarm(global_position)
+	if guru:
+		if guru.has_method("selidiki_suara"):
+			guru.selidiki_suara(global_position)
+		elif guru.has_method("dengar_alarm"):
+			guru.dengar_alarm(global_position)

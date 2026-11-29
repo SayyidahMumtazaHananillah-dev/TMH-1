@@ -16,7 +16,7 @@ shape = SubResource("CapsuleShape3D_f7cpi")
 [node name="Sketchfab_Scene" parent="." unique_id=872987832 instance=ExtResource("2_vp7nd")]
 transform = Transform3D(-1, 0, -8.74228e-08, 0, 1, 0, 8.74228e-08, 0, -1, 0, 0, 0)
 
-[node name="Skeleton3D" parent="Sketchfab_Scene/Sketchfab_model/root/GLTF_SceneRootNode/Armature_71/GLTF_created_0" parent_id_path=PackedInt32Array(872987832, 1353069168) index="0" unique_id=251871815]
+[node name="Skeleton3D" parent="Sketchfab_Scene/Sketchfab_model/root/GLTF_SceneRootNode/Armature_71/GLTF_created_0" parent_id_path=PackedInt32Array(872987832, 2038220419) index="0" unique_id=1123953507]
 bones/1/position = Vector3(-0.012, 0.94339293, 0.010030557)
 bones/1/rotation = Quaternion(0.048551686, -0.054100852, 0.02445659, 0.9970545)
 bones/2/rotation = Quaternion(-0.04021471, 0.027630823, -0.010678587, 0.9987519)

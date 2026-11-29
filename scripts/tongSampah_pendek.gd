@@ -9,9 +9,26 @@ extends Node3D
 var jumlah_interaksi: int = 0
 var antrean_isi: Array[String] = []
 
+func _get_hud() -> Node:
+	return get_tree().get_first_node_in_group("hud")
+
+
+func _notif_kiri(teks: String) -> void:
+	var hud := _get_hud()
+	if hud and hud.has_method("show_paper_notice"):
+		hud.call("show_paper_notice", teks)
+
+
+func _notif_kanan(teks: String) -> void:
+	var hud := _get_hud()
+	if hud and hud.has_method("show_right_notice"):
+		hud.call("show_right_notice", teks)
+
+
 func interact() -> void:
 	if jumlah_interaksi >= max_interaksi:
-		print("🗑️ Tong sampah ini sudah tidak bisa diaduk lagi!")
+		print("🗑️ Tong sampah ini sudah kosong!")
+		_notif_kanan("Tidak ada barang yang tersisa di sini.")
 		return
 
 	jumlah_interaksi += 1
@@ -19,6 +36,7 @@ func interact() -> void:
 	# Cek pemicu trap alarm dulu dengan peluang kecil
 	if randf() < peluang_alarm:
 		print("🚨 PRANG! Trap alarm dari tong sampah!")
+		_notif_kiri("Awas! Jebakan Alarm berbunyi!")
 		_picu_trap_alarm()
 		return
 
@@ -31,12 +49,15 @@ func interact() -> void:
 			"crowbar":
 				_beri_item_ke_tangan(scene_crowbar, "crowbar")
 			"alarm":
+				_notif_kiri("Awas! Jebakan Alarm berbunyi!")
 				_picu_trap_alarm()
 			_:
+				_notif_kiri("Kamu mendapat: %s" % item)
 				print("🗑️ Dapat item tidak dikenal dari tong sampah: ", item)
 		return
 
 	print("🗑️ Zonk! Cuma sampah kertas bekas.")
+	_notif_kiri("Cuma sampah bekas, tidak ada apa-apa.")
 
 func _panggil_guru() -> void:
 	var guru = get_tree().get_first_node_in_group("guru")
@@ -70,8 +91,13 @@ func _beri_item_ke_tangan(scene_item: PackedScene, tipe_item: String) -> void:
 	if player.has_method("pegang_item"):
 		player.pegang_item(item_node, tipe_item)
 		if tipe_item == "kertas":
+			_notif_kiri("Kamu mendapat Kertas Soal!")
 			print("📄 Dapat kertas dari tong sampah -> muncul di hadapanmu! Tahan F (1s) simpan, E lempar.")
+		elif tipe_item == "crowbar":
+			_notif_kiri("Kamu mendapat Crowbar!")
+			print("🔧 Dapat crowbar dari tong sampah!")
 		else:
+			_notif_kiri("Kamu mendapat %s!" % tipe_item.capitalize())
 			print("✋ Dapat '%s' dari tong sampah -> muncul di tangan! Tekan E untuk lempar." % tipe_item)
 
 func _picu_trap_alarm() -> void:

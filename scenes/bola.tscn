@@ -4,7 +4,7 @@
 [ext_resource type="PackedScene" uid="uid://b0fiw7tm8nh0i" path="res://assets/models/soccer_ball.glb" id="1_fdx0f"]
 
 [sub_resource type="SphereShape3D" id="SphereShape3D_rekel"]
-radius = 1.0
+radius = 0.2
 
 [node name="bola" type="RigidBody3D" unique_id=208540282]
 script = ExtResource("1_372x7")
@@ -13,5 +13,4 @@ script = ExtResource("1_372x7")
 transform = Transform3D(0.19275504, 0, 0, 0, 0.19275504, 0, 0, 0, 0.19275504, 0, 0, 0)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=935700761]
-transform = Transform3D(0.19275504, 0, 0, 0, 0.19275504, 0, 0, 0, 0.19275504, 0, 0, 0)
 shape = SubResource("SphereShape3D_rekel")

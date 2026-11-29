@@ -1,7 +1,7 @@
 extends Node3D
 
-# Sudut berdiri saat dipegang di tangan (sesuaikan X/Y/Z di Inspector crowbar.tscn)
-@export var rotasi_dipegang_deg: Vector3 = Vector3(0.0, 0.0, 90.0)
+# Sudut berdiri saat dipegang di tangan (tegak, tidak tiduran)
+@export var rotasi_dipegang_deg: Vector3 = Vector3(12.0, -15.0, 82.0)
 
 var _sedang_dipegang: bool = false
 var _pemegang: Node = null

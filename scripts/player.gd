@@ -5,6 +5,7 @@ extends CharacterBody3D
 @export var gaya_lempar_item: float = 8.0
 @export var dorongan_naik_lempar: float = 0.15
 @export var durasi_store_kertas: float = 1.0
+@export var durasi_matikan_alarm: float = 1.5
 @export var speed: float = 4.0
 @export var jump_velocity: float = 4.5
 @export var mouse_sensitivity: float = 0.003
@@ -20,6 +21,9 @@ extends CharacterBody3D
 @export var regen_delay: float = 1.0      # jeda sebelum stamina mulai pulih
 @export var stamina_bar_width: float = 420.0  # panjang bar stamina
 @export var stamina_bar_height: float = 6.0   # tebal bar stamina
+
+@export var game_hud: GameHUD
+@export_file("*.tscn") var bad_ending_scene_path: String = "res://scenes/cutscenes/bad_ending.tscn"
 
 @export var sfx_jalan: AudioStream = preload("res://assets/sfx/jalan.mp3")
 @export var sfx_sprint: AudioStream = preload("res://assets/sfx/sprint.mp3")
@@ -50,9 +54,19 @@ var item_dipegang: Node3D = null
 var _tipe_item_dipegang: String = "" # "kertas", "crowbar", "sapu", "bola", "alarm", "kunci_ruangan", "kunci_resepsionis", "kunci_gerbang"
 var _sedang_tahan_store: bool = false
 var _timer_store: float = 0.0
+var _sedang_tahan_alarm: bool = false
+var _timer_alarm: float = 0.0
 var _cooldown_aksi_item: float = 0.0
 var _preview_kertas_ui: Control = null
 var _label_preview_kertas: Label = null
+
+var _hud: GameHUD = null
+var _target_f_jenis: String = "" # "" | "paper" | "alarm"
+
+@export var jarak_highlight_item: float = 4.5
+var _highlight_material: ShaderMaterial = null
+var _highlight_timer: float = 0.0
+var _highlighted_meshes: Array[MeshInstance3D] = []
 
 # --- STATUS TERTANGKAP ---
 @export var look_at_guru_speed: float = 8.0       # makin besar = makin cepat menoleh ke guru
@@ -61,11 +75,15 @@ var _label_preview_kertas: Label = null
 var is_caught: bool = false
 var guru_penangkap: Node3D = null
 
+# ===== CUTSCENE =====
+var is_cutscene: bool = false
+
 @onready var camera: Camera3D = $Camera3D
 @onready var ray_cast: RayCast3D = $Camera3D/RayCast3D
 @onready var senter_hp: SpotLight3D = $Camera3D/senterHp
 @onready var senter_tengah: SpotLight3D = $Camera3D/senterTengah
 @onready var prompt_label: Label = get_tree().root.find_child("PromptLabel", true, false)
+
 
 func _ready() -> void:
 	print("ANIM PLAYER: ", find_child("AnimationPlayer", true, false))
@@ -85,9 +103,104 @@ func _ready() -> void:
 		camera_base_pos = camera.position
 	_buat_stamina_bar()
 	_buat_preview_kertas_ui()
+	_setup_hud()
+	_buat_highlight_material()
+
+
+func _setup_hud() -> void:
+	_hud = game_hud
+	if _hud == null:
+		var hud_node := get_tree().get_first_node_in_group("hud")
+		if hud_node is GameHUD:
+			_hud = hud_node as GameHUD
+	if _hud == null and get_tree().current_scene != null:
+		_hud = get_tree().current_scene.find_child("GameHUD", true, false) as GameHUD
+
+	if _hud != null:
+		if not _hud.is_in_group("hud"):
+			_hud.add_to_group("hud")
+
+
+func _buat_highlight_material() -> void:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_back;
+uniform vec4 rim_color : source_color = vec4(1.0, 0.92, 0.65, 0.32);
+uniform float rim_power : hint_range(1.0, 8.0) = 2.6;
+void fragment() {
+	float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), rim_power);
+	ALBEDO = rim_color.rgb;
+	ALPHA = fresnel * rim_color.a;
+}
+"""
+	_highlight_material = ShaderMaterial.new()
+	_highlight_material.shader = sh
+
+
+func _update_item_highlight(delta: float) -> void:
+	if _highlight_material == null:
+		return
+	_highlight_timer -= delta
+	if _highlight_timer > 0.0:
+		return
+	_highlight_timer = 0.15
+
+	for mi in _highlighted_meshes:
+		if is_instance_valid(mi) and mi.material_overlay == _highlight_material:
+			mi.material_overlay = null
+	_highlighted_meshes.clear()
+
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+
+	var kandidat: Array[Node3D] = []
+	var wadah_item := scene.get_node_or_null("item")
+	if wadah_item != null:
+		for c in wadah_item.get_children():
+			if c is Node3D:
+				kandidat.append(c as Node3D)
+
+	for grp in ["kertas", "bola", "sapu"]:
+		for n in get_tree().get_nodes_in_group(grp):
+			if n is Node3D and not kandidat.has(n):
+				kandidat.append(n as Node3D)
+
+	for c in scene.get_children():
+		if c is Node3D and c.has_method("interact") and not kandidat.has(c):
+			var n_low := String(c.name).to_lower()
+			if n_low.contains("kertas") or n_low.contains("crowbar") or n_low.contains("sapu") or n_low.contains("bola") or n_low.contains("kunci") or n_low.contains("foto"):
+				kandidat.append(c as Node3D)
+
+	var max_dist_sq := jarak_highlight_item * jarak_highlight_item
+	for item in kandidat:
+		if not is_instance_valid(item) or item == item_dipegang or not item.visible:
+			continue
+		if global_position.distance_squared_to(item.global_position) <= max_dist_sq:
+			for sub in item.find_children("*", "MeshInstance3D", true, false):
+				if sub is MeshInstance3D:
+					var mi := sub as MeshInstance3D
+					if mi.material_overlay == null:
+						mi.material_overlay = _highlight_material
+						_highlighted_meshes.append(mi)
+		_hud.max_lives = 5
+		_hud.max_papers = 5
+		_hud.hold_duration = durasi_store_kertas
+		if _hud.has_method("sync_from_game_manager"):
+			_hud.call("sync_from_game_manager")
+		else:
+			var sudah_kena := clampi(int(GameManager.get("hit_guru_count")) if "hit_guru_count" in GameManager else 0, 0, 5)
+			_hud.set_lives(5 - sudah_kena)
+			var jumlah_kertas := clampi(int(GameManager.get("jumlah_soal")) if "jumlah_soal" in GameManager else 0, 0, 5)
+			_hud.set_paper_count(jumlah_kertas)
+		if not _hud.hold_f_completed.is_connected(_on_hud_hold_f_completed):
+			_hud.hold_f_completed.connect(_on_hud_hold_f_completed)
+
 
 func _unhandled_input(event: InputEvent) -> void:
-	if is_cutscene: return
+	if is_cutscene:
+		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not is_caught:
 		rotate_y(-event.relative.x * mouse_sensitivity)
 		if camera:
@@ -108,6 +221,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_lempar_item_dipegang()
 			else:
 				_coba_interaksi()
+
 
 func _sedang_menghadap_target_item() -> bool:
 	if not ray_cast or not ray_cast.is_colliding():
@@ -145,6 +259,7 @@ func _sedang_menghadap_target_item() -> bool:
 
 	return false
 
+
 func _coba_interaksi() -> void:
 	if not ray_cast:
 		return
@@ -153,7 +268,7 @@ func _coba_interaksi() -> void:
 		var hit_object = ray_cast.get_collider()
 		var target = hit_object
 		var found = false
-		
+
 		while target:
 			if target.has_method("interact"):
 				var terbuka_sebelum = target.get("sudah_terbuka")
@@ -163,9 +278,8 @@ func _coba_interaksi() -> void:
 				found = true
 				break
 			target = target.get_parent()
-		
+
 		if not found:
-			# Cuma "rolling" (bukan "rolling2") yang bisa dibuka, dan wajib punya crowbar
 			if hit_object.name == "rolling" or (hit_object.get_parent() and hit_object.get_parent().name == "rolling"):
 				var pintu_node = hit_object if hit_object.name == "rolling" else hit_object.get_parent()
 				if not GameManager.punya_linggis:
@@ -179,15 +293,21 @@ func _coba_interaksi() -> void:
 				var tween = create_tween()
 				tween.tween_property(pintu_node, "position:y", pintu_node.position.y + 4.0, 1.0)
 
+
 func _physics_process(delta: float) -> void:
-	if is_cutscene: return
-	# Kalau lagi ketangkap: tidak bisa gerak, cuma menoleh ke guru
+	if is_cutscene:
+		return
 	if is_caught:
 		_proses_tertangkap(delta)
 		return
 
 	if item_dipegang != null:
 		_proses_aksi_item_dipegang(delta)
+	else:
+		_sedang_tahan_store = false
+		_timer_store = 0.0
+		_sedang_tahan_alarm = false
+		_timer_alarm = 0.0
 
 	if Input.is_action_just_pressed("senter") and senter_hp:
 		var status_baru := not senter_hp.visible
@@ -203,7 +323,7 @@ func _physics_process(delta: float) -> void:
 
 	var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
 	var direction := (transform.basis * Vector3(input_dir.x, 0, input_dir.y)).normalized()
-	
+
 	var current_speed := speed
 	var sedang_lari := _update_stamina(delta, direction != Vector3.ZERO)
 	if sedang_lari:
@@ -217,36 +337,98 @@ func _physics_process(delta: float) -> void:
 		velocity.z = move_toward(velocity.z, 0, speed)
 
 	_cek_target_interaksi()
+	_sinkronkan_hud_prompts()
+	_update_item_highlight(delta)
 	move_and_slide()
 	_update_langkah(sedang_lari)
 	_update_bob(delta, sedang_lari)
 
+
 func _cek_target_interaksi() -> void:
-	if not ray_cast or not prompt_label:
+	_target_f_jenis = ""
+	if not ray_cast or not ray_cast.is_colliding():
+		if prompt_label:
+			prompt_label.visible = false
 		return
 
-	if ray_cast.is_colliding():
-		var hit_object = ray_cast.get_collider()
-		var target = hit_object
-		var bisa_interaksi = false
-		
-		while target:
-			if target.has_method("interact") or target.name == "rolling":
-				bisa_interaksi = true
-				break
-			target = target.get_parent()
-		
-		if bisa_interaksi:
-			prompt_label.visible = true
-			return
+	var hit_object = ray_cast.get_collider()
+	var target = hit_object
+	var bisa_interaksi = false
 
-	prompt_label.visible = false
+	while target:
+		if target is Node and _deteksi_jenis_f(target as Node) != "":
+			_target_f_jenis = _deteksi_jenis_f(target as Node)
+		if target.has_method("interact") or target.name == "rolling":
+			bisa_interaksi = true
+			break
+		target = target.get_parent()
 
-# =====================================================================
-# ATURAN 1 ITEM DIPEGANG + STORE KHUSUS KERTAS + LEMPAR PHYSICS (E)
-# =====================================================================
+	if prompt_label:
+		prompt_label.visible = bisa_interaksi
+
+
+func _deteksi_jenis_f(node: Node) -> String:
+	var n_name := String(node.name).to_lower()
+	if n_name.contains("alarm"):
+		return "alarm"
+	if n_name.contains("kertas") or n_name.contains("soal"):
+		return "paper"
+	var scr: Script = node.get_script()
+	if scr != null:
+		var path_lower := scr.resource_path.to_lower()
+		if path_lower.contains("alarm"):
+			return "alarm"
+		if path_lower.contains("kertas"):
+			return "paper"
+	return ""
+
+
+func _sinkronkan_hud_prompts() -> void:
+	if _hud == null:
+		return
+
+	if item_dipegang != null:
+		if _tipe_item_dipegang == "kertas":
+			_hud.set_prompt_f("paper", "menyimpan kertas")
+			_hud.set_prompt_e("membuang barang")
+		elif _tipe_item_dipegang == "alarm":
+			_hud.set_prompt_f("alarm", "mematikan alarm")
+			_hud.set_prompt_e("melempar barang")
+		else:
+			_hud.set_prompt_f("")
+			_hud.set_prompt_e("melempar barang")
+	else:
+		_hud.set_prompt_e("")
+		if _target_f_jenis == "paper":
+			_hud.set_prompt_f("paper", "mengambil / menyimpan kertas")
+		elif _target_f_jenis == "alarm":
+			_hud.set_prompt_f("alarm", "mematikan alarm")
+		else:
+			_hud.set_prompt_f("")
+
+
+func _on_hud_hold_f_completed(action_type: String) -> void:
+	if action_type == "paper" and item_dipegang != null and _tipe_item_dipegang == "kertas":
+		_simpan_kertas_dipegang()
+	elif action_type == "alarm":
+		_matikan_alarm_aktif()
+
+
+func _matikan_alarm_aktif() -> void:
+	_sedang_tahan_alarm = false
+	_timer_alarm = 0.0
+	if item_dipegang != null and _tipe_item_dipegang == "alarm":
+		var ap := item_dipegang.find_child("AudioStreamPlayer3D", true, false) as AudioStreamPlayer3D
+		if ap and ap.playing:
+			ap.stop()
+		print("🔕 Alarm berhasil dimatikan lewat [F]!")
+		if _hud != null:
+			_hud.show_paper_notice("Alarm dimatikan")
+
+
 func bisa_ambil_item() -> bool:
 	return item_dipegang == null
+
 
 func pegang_item(node_item: Node3D, tipe: String) -> bool:
 	if item_dipegang != null or node_item == null:
@@ -256,11 +438,16 @@ func pegang_item(node_item: Node3D, tipe: String) -> bool:
 	_tipe_item_dipegang = tipe
 	_sedang_tahan_store = false
 	_timer_store = 0.0
+	_sedang_tahan_alarm = false
+	_timer_alarm = 0.0
 	_cooldown_aksi_item = 0.2
 
 	if tipe == "kertas":
 		node_item.visible = false
 		_tampilkan_kertas_di_layar(true)
+		if _hud != null:
+			_hud.hold_duration = durasi_store_kertas
+			_hud.show_paper_notice("Kertas dikumpulkan")
 		print("📄 Memegang kertas | Tahan F (%.1fs) untuk simpan, tekan E untuk buang/lempar." % durasi_store_kertas)
 	else:
 		_tampilkan_kertas_di_layar(false)
@@ -269,40 +456,65 @@ func pegang_item(node_item: Node3D, tipe: String) -> bool:
 		if camera:
 			camera.add_child(node_item)
 		node_item.position = offset_tangan
-		node_item.rotation_degrees = rotasi_tangan_deg
+		if "rotasi_dipegang_deg" in node_item:
+			node_item.rotation_degrees = node_item.get("rotasi_dipegang_deg")
+		else:
+			node_item.rotation_degrees = rotasi_tangan_deg
 		node_item.visible = true
 		if tipe == "alarm":
-			print("🚨 TRAP ALARM menyala! Tahan F (1.5s) untuk mematikan, tekan E untuk lempar.")
+			if _hud != null:
+				_hud.hold_duration = durasi_matikan_alarm
+			print("🚨 TRAP ALARM menyala! Tahan F (%.1fs) untuk mematikan, tekan E untuk lempar." % durasi_matikan_alarm)
 		else:
 			print("✋ Memegang '%s' | Tekan E untuk lempar." % tipe)
 
+	_sinkronkan_hud_prompts()
 	return true
+
 
 func _proses_aksi_item_dipegang(delta: float) -> void:
 	if _cooldown_aksi_item > 0.0:
 		_cooldown_aksi_item -= delta
 
-	# Hanya KERTAS yang bisa di-store (tahan F 1 detik).
-	# Alarm dimatikan lewat alarm.gd (tahan F 1.5s). Item lain tidak bisa di-store.
-	if _tipe_item_dipegang != "kertas":
-		_sedang_tahan_store = false
-		_timer_store = 0.0
+	if _tipe_item_dipegang == "kertas":
+		if Input.is_key_pressed(KEY_F):
+			if not _sedang_tahan_store and _hud != null:
+				_hud.hold_duration = durasi_store_kertas
+				_hud.begin_hold_f("paper")
+			_sedang_tahan_store = true
+			_timer_store += delta
+			var sisa := maxf(0.0, durasi_store_kertas - _timer_store)
+			if _label_preview_kertas and _label_preview_kertas.visible:
+				_label_preview_kertas.text = "[Tahan F: %.1fs] Simpan  |  [E] Buang" % sisa
+			if _timer_store >= durasi_store_kertas:
+				_simpan_kertas_dipegang()
+		else:
+			if _sedang_tahan_store:
+				_sedang_tahan_store = false
+				_timer_store = 0.0
+				if _label_preview_kertas and _label_preview_kertas.visible:
+					_label_preview_kertas.text = "[Tahan F: %.1fs] Simpan  |  [E] Buang" % durasi_store_kertas
 		return
 
-	if Input.is_key_pressed(KEY_F):
-		_sedang_tahan_store = true
-		_timer_store += delta
-		var sisa := maxf(0.0, durasi_store_kertas - _timer_store)
-		if _label_preview_kertas and _label_preview_kertas.visible:
-			_label_preview_kertas.text = "📄 KERTAS DITEMUKAN\n[Tahan F: %.1fs] Simpan  |  [E] Buang" % sisa
-		if _timer_store >= durasi_store_kertas:
-			_simpan_kertas_dipegang()
-	else:
-		if _sedang_tahan_store:
-			_sedang_tahan_store = false
-			_timer_store = 0.0
-			if _label_preview_kertas and _label_preview_kertas.visible:
-				_label_preview_kertas.text = "📄 KERTAS DITEMUKAN\n[Tahan F: %.1fs] Simpan  |  [E] Buang" % durasi_store_kertas
+	if _tipe_item_dipegang == "alarm":
+		if Input.is_key_pressed(KEY_F):
+			if not _sedang_tahan_alarm and _hud != null:
+				_hud.hold_duration = durasi_matikan_alarm
+				_hud.begin_hold_f("alarm")
+			_sedang_tahan_alarm = true
+			_timer_alarm += delta
+			if _timer_alarm >= durasi_matikan_alarm:
+				_matikan_alarm_aktif()
+		else:
+			_sedang_tahan_alarm = false
+			_timer_alarm = 0.0
+		return
+
+	_sedang_tahan_store = false
+	_timer_store = 0.0
+	_sedang_tahan_alarm = false
+	_timer_alarm = 0.0
+
 
 func _simpan_kertas_dipegang() -> void:
 	if item_dipegang == null or _tipe_item_dipegang != "kertas":
@@ -316,13 +528,20 @@ func _simpan_kertas_dipegang() -> void:
 	_tampilkan_kertas_di_layar(false)
 
 	if "jumlah_soal" in GameManager:
-		GameManager.jumlah_soal += 1
+		GameManager.jumlah_soal = clampi(int(GameManager.jumlah_soal) + 1, 0, 5)
 		print("✅ Kertas disimpan! Total soal: ", GameManager.jumlah_soal)
 	else:
 		print("✅ Kertas disimpan!")
 
+	if _hud != null:
+		_hud.play_store_paper_animation()
+		_hud.show_paper_notice("Kertas tersimpan")
+
 	if is_instance_valid(item):
 		item.queue_free()
+
+	_sinkronkan_hud_prompts()
+
 
 func _lempar_item_dipegang() -> void:
 	if item_dipegang == null:
@@ -334,6 +553,8 @@ func _lempar_item_dipegang() -> void:
 	_tipe_item_dipegang = ""
 	_sedang_tahan_store = false
 	_timer_store = 0.0
+	_sedang_tahan_alarm = false
+	_timer_alarm = 0.0
 	_cooldown_aksi_item = 0.25
 	_tampilkan_kertas_di_layar(false)
 
@@ -363,7 +584,6 @@ func _lempar_item_dipegang() -> void:
 		item.rotation = Vector3.ZERO
 		item.visible = true
 
-		# Kalau item punya method lempar sendiri (misal bola.gd), panggil
 		if item.has_method("terima_lemparan"):
 			item.terima_lemparan(impuls, self)
 		elif item is RigidBody3D:
@@ -375,6 +595,8 @@ func _lempar_item_dipegang() -> void:
 			rb.apply_central_impulse(impuls)
 
 	print("💨 '%s' dilempar!" % tipe)
+	_sinkronkan_hud_prompts()
+
 
 func _buat_preview_kertas_ui() -> void:
 	var layer := CanvasLayer.new()
@@ -407,24 +629,32 @@ func _buat_preview_kertas_ui() -> void:
 
 	_label_preview_kertas = Label.new()
 	_label_preview_kertas.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_label_preview_kertas.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_label_preview_kertas.anchor_left = 0.5
+	_label_preview_kertas.anchor_right = 0.5
+	_label_preview_kertas.anchor_top = 0.5
+	_label_preview_kertas.anchor_bottom = 0.5
+	_label_preview_kertas.offset_left = -240.0
+	_label_preview_kertas.offset_right = 240.0
+	_label_preview_kertas.offset_top = 160.0
+	_label_preview_kertas.offset_bottom = 205.0
 	_label_preview_kertas.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label_preview_kertas.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_label_preview_kertas.add_theme_color_override("font_color", Color(0.15, 0.1, 0.06, 1.0))
-	_label_preview_kertas.text = "📄 KERTAS DITEMUKAN\n[Tahan F: %.1fs] Simpan  |  [E] Buang" % durasi_store_kertas
-	panel.add_child(_label_preview_kertas)
+	_label_preview_kertas.add_theme_color_override("font_color", Color(0.95, 0.95, 0.95, 1.0))
+	_label_preview_kertas.text = "[Tahan F: %.1fs] Simpan  |  [E] Buang" % durasi_store_kertas
+	_preview_kertas_ui.add_child(_label_preview_kertas)
+
 
 func _tampilkan_kertas_di_layar(tampil: bool) -> void:
 	if _preview_kertas_ui:
 		_preview_kertas_ui.visible = tampil
 	if _label_preview_kertas and tampil:
-		_label_preview_kertas.text = "📄 KERTAS DITEMUKAN\n[Tahan F: %.1fs] Simpan  |  [E] Buang" % durasi_store_kertas
+		_label_preview_kertas.text = "[Tahan F: %.1fs] Simpan  |  [E] Buang" % durasi_store_kertas
+
 
 func _buat_stamina_bar() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 
-	# wadah bar: panjang & tipis, di bawah tengah layar
 	stamina_root = Control.new()
 	stamina_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stamina_root.anchor_left = 0.5
@@ -435,12 +665,11 @@ func _buat_stamina_bar() -> void:
 	stamina_root.offset_right = stamina_bar_width * 0.5
 	stamina_root.offset_bottom = -36.0
 	stamina_root.offset_top = -36.0 - stamina_bar_height
-	stamina_root.modulate.a = 0.0  # tersembunyi saat stamina penuh
+	stamina_root.modulate.a = 0.0
 	layer.add_child(stamina_root)
 
 	var radius := int(stamina_bar_height * 0.5)
 
-	# latar bar
 	var bg := Panel.new()
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -450,7 +679,6 @@ func _buat_stamina_bar() -> void:
 	bg.add_theme_stylebox_override("panel", bg_style)
 	stamina_root.add_child(bg)
 
-	# isi bar (mengecil dari kiri & kanan menuju tengah)
 	stamina_fill = Panel.new()
 	stamina_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stamina_fill_style = StyleBoxFlat.new()
@@ -461,6 +689,7 @@ func _buat_stamina_bar() -> void:
 
 	_update_stamina_ui(0.0, false)
 
+
 func _update_stamina_ui(delta: float, sedang_lari: bool) -> void:
 	if not stamina_root or not stamina_fill:
 		return
@@ -469,21 +698,20 @@ func _update_stamina_ui(delta: float, sedang_lari: bool) -> void:
 	var w := stamina_bar_width * ratio
 	stamina_fill.visible = w >= 1.0
 	stamina_fill.size = Vector2(w, stamina_bar_height)
-	# isi selalu di tengah, jadi habisnya dari kiri & kanan menuju tengah
 	stamina_fill.position = Vector2((stamina_bar_width - w) * 0.5, 0.0)
 
 	if stamina_habis:
-		stamina_fill_style.bg_color = Color(0.9, 0.2, 0.2)    # merah: kehabisan
+		stamina_fill_style.bg_color = Color(0.9, 0.2, 0.2)
 	elif ratio < 0.3:
-		stamina_fill_style.bg_color = Color(1.0, 0.65, 0.2)   # oranye: hampir habis
+		stamina_fill_style.bg_color = Color(1.0, 0.65, 0.2)
 	else:
-		stamina_fill_style.bg_color = Color(0.95, 0.95, 0.95) # putih: normal
+		stamina_fill_style.bg_color = Color(0.95, 0.95, 0.95)
 
-	# muncul saat dipakai, memudar saat penuh
 	var tampil := ratio < 0.999 or sedang_lari
 	var target_alpha := 1.0 if tampil else 0.0
 	var kecepatan_fade := 8.0 if tampil else 1.5
 	stamina_root.modulate.a = move_toward(stamina_root.modulate.a, target_alpha, kecepatan_fade * delta)
+
 
 func _update_stamina(delta: float, bergerak: bool) -> bool:
 	var ingin_lari := Input.is_key_pressed(KEY_SHIFT) and bergerak and not stamina_habis
@@ -495,7 +723,7 @@ func _update_stamina(delta: float, bergerak: bool) -> bool:
 		regen_timer = regen_delay
 		if stamina <= 0.0:
 			stamina = 0.0
-			stamina_habis = true  # harus pulih dulu sebelum bisa lari lagi
+			stamina_habis = true
 	else:
 		if regen_timer > 0.0:
 			regen_timer -= delta
@@ -505,8 +733,8 @@ func _update_stamina(delta: float, bergerak: bool) -> bool:
 			stamina_habis = false
 
 	_update_stamina_ui(delta, sedang_lari)
-
 	return sedang_lari
+
 
 func _update_bob(delta: float, sedang_lari: bool) -> void:
 	if not camera:
@@ -522,12 +750,11 @@ func _update_bob(delta: float, sedang_lari: bool) -> void:
 		camera.position.y = camera_base_pos.y + sin(bob_time) * amp
 		camera.position.x = camera_base_pos.x + cos(bob_time * 0.5) * amp * 0.5
 	else:
-		# kembali halus ke posisi awal saat diam / di udara
 		bob_time = 0.0
 		camera.position = camera.position.lerp(camera_base_pos, 10.0 * delta)
 
+
 func _buat_audio_langkah() -> void:
-	# loop supaya suara langkah terus berbunyi selama berjalan
 	if sfx_jalan is AudioStreamMP3:
 		sfx_jalan.loop = true
 	if sfx_sprint is AudioStreamMP3:
@@ -540,6 +767,7 @@ func _buat_audio_langkah() -> void:
 	pintu_player = AudioStreamPlayer.new()
 	add_child(pintu_player)
 
+
 func _update_langkah(sedang_lari: bool) -> void:
 	var kecepatan_datar := Vector2(velocity.x, velocity.z).length()
 	var bergerak := is_on_floor() and kecepatan_datar > 0.1
@@ -550,35 +778,30 @@ func _update_langkah(sedang_lari: bool) -> void:
 		return
 
 	var stream_target: AudioStream = sfx_sprint if sedang_lari else sfx_jalan
-	# ganti suara saat pindah jalan <-> sprint, atau mulai lagi kalau sempat berhenti
 	if langkah_player.stream != stream_target or not langkah_player.playing:
 		langkah_player.stream = stream_target
 		langkah_player.play()
 
+
 func _mainkan_suara_pintu(target: Object, terbuka_sebelum) -> void:
-	# hanya untuk objek yang punya variabel "sudah_terbuka" (pintu)
 	if terbuka_sebelum == null:
 		print("Interaksi dengan ", target, " (tidak punya sudah_terbuka, tanpa suara pintu)")
 		return
 	var terbuka_sesudah = target.get("sudah_terbuka")
 	if terbuka_sebelum and terbuka_sesudah:
-		return  # sudah terbuka dari tadi, tanpa suara
+		return
 	if terbuka_sesudah:
-		pintu_player.stream = sfx_pintu_buka   # tertutup -> terbuka
+		pintu_player.stream = sfx_pintu_buka
 		print("Suara pintu: buka")
 	elif terbuka_sebelum:
-		pintu_player.stream = sfx_pintu_tutup  # terbuka -> sedang ditutup
+		pintu_player.stream = sfx_pintu_tutup
 		print("Suara pintu: tutup")
 	else:
-		pintu_player.stream = sfx_pintu_tutup  # tetap tertutup = terkunci
+		pintu_player.stream = sfx_pintu_tutup
 		print("Suara pintu: terkunci")
 	pintu_player.play()
 
 
-# =====================================================================
-# TERTANGKAP GURU (TAMBAHAN)
-# Dipanggil dari guru.gd saat guru berhasil nangkep player.
-# =====================================================================
 func tertangkap(guru: Node3D) -> void:
 	if is_caught:
 		return
@@ -588,37 +811,64 @@ func tertangkap(guru: Node3D) -> void:
 	stamina_habis = false
 	if langkah_player and langkah_player.playing:
 		langkah_player.stop()
-	_set_hud_visible(false)
-	print("Player ketangkap oleh: ", guru.name)
+
+	var kena := clampi(int(GameManager.hit_guru_count) if "hit_guru_count" in GameManager else 1, 0, 5)
+	var sisa := maxi(0, 5 - kena)
+
+	if _hud != null:
+		_hud.set_lives(sisa)
+		if _hud.has_method("sync_from_game_manager"):
+			_hud.call("sync_from_game_manager")
+		if _hud.has_method("set_caught_hud_state"):
+			_hud.call("set_caught_hud_state", true)
+
+	if stamina_root and stamina_root.get_parent():
+		stamina_root.get_parent().visible = false
+	if prompt_label:
+		prompt_label.visible = false
+
+	print("Player ketangkap oleh: ", guru.name, " | Sisa kesempatan: ", sisa)
 	_ke_layar_tangkap()
 
 
 func _ke_layar_tangkap() -> void:
 	await get_tree().create_timer(delay_layar_tangkap).timeout
+	var total_gagal := int(GameManager.get("hit_guru_count")) if "hit_guru_count" in GameManager else 0
+	if total_gagal >= 5 and not bad_ending_scene_path.is_empty() and ResourceLoader.exists(bad_ending_scene_path):
+		if GameManager.has_method("reset_status_run"):
+			GameManager.reset_status_run()
+		elif "hit_guru_count" in GameManager:
+			GameManager.hit_guru_count = 0
+		get_tree().change_scene_to_file(bad_ending_scene_path)
+		return
 	LayarTangkap.pindah_ke_layar(get_tree())
 
 
-# Panggil ini kalau nanti mau melepas player (respawn / restart dll)
 func bebas() -> void:
 	is_caught = false
 	guru_penangkap = null
 	_set_hud_visible(true)
 
 
-# Sembunyikan / tampilkan HUD. Stamina bar & prompt "E" otomatis.
-# HUD lain (HP, crosshair, dll): masukkan node-nya ke Group "hud".
 func _set_hud_visible(tampil: bool) -> void:
 	if stamina_root and stamina_root.get_parent():
-		stamina_root.get_parent().visible = tampil   # CanvasLayer stamina bar
+		stamina_root.get_parent().visible = tampil
+	if _hud != null:
+		_hud.visible = true
+		if tampil and _hud.has_method("sync_from_game_manager"):
+			_hud.call("sync_from_game_manager")
+		if _hud.has_method("set_caught_hud_state"):
+			_hud.call("set_caught_hud_state", not tampil)
 	if prompt_label and not tampil:
 		prompt_label.visible = false
 	for n in get_tree().get_nodes_in_group("hud"):
+		if n == _hud:
+			continue
 		if "visible" in n:
 			n.visible = tampil
 
 
 func _proses_tertangkap(delta: float) -> void:
-	# diam di tempat (gravitasi tetap jalan biar ga melayang)
 	velocity.x = 0.0
 	velocity.z = 0.0
 	if not is_on_floor():
@@ -632,11 +882,9 @@ func _proses_tertangkap(delta: float) -> void:
 	if prompt_label:
 		prompt_label.visible = false
 
-	# kamera kembali halus ke posisi awal (tanpa bobbing)
 	if camera:
 		camera.position = camera.position.lerp(camera_base_pos, 10.0 * delta)
 
-	# menoleh halus ke kepala guru
 	if guru_penangkap == null or not is_instance_valid(guru_penangkap) or camera == null:
 		return
 
@@ -647,12 +895,9 @@ func _proses_tertangkap(delta: float) -> void:
 		return
 
 	var t := clampf(look_at_guru_speed * delta, 0.0, 1.0)
-
-	# yaw (kiri-kanan) -> badan player. Depan = -Z
 	var yaw_target := atan2(-arah.x, -arah.z)
 	rotation.y = lerp_angle(rotation.y, yaw_target, t)
 
-	# pitch (atas-bawah) -> kamera
 	var pitch_target := clampf(atan2(arah.y, jarak_datar), deg_to_rad(-80.0), deg_to_rad(80.0))
 	camera.rotation.x = lerpf(camera.rotation.x, pitch_target, t)
 	camera.rotation.y = 0.0
@@ -660,12 +905,11 @@ func _proses_tertangkap(delta: float) -> void:
 
 
 # =====================================================================
-# ANIMASI JALAN / LARI MODEL SISWA (TAMBAHAN - kode di atas tidak diubah)
-# Butuh AnimationPlayer di dalam model (siswa.glb).
+# ANIMASI JALAN / LARI MODEL SISWA
 # =====================================================================
-@export var anim_walk_base_speed: float = 2.2  # makin kecil = animasi jalan makin cepat
-@export var anim_run_base_speed: float = 3.7   # makin kecil = animasi lari makin cepat
-@export var anim_speed_scale_max: float = 1.8  # batas atas kecepatan putar animasi
+@export var anim_walk_base_speed: float = 2.2
+@export var anim_run_base_speed: float = 3.7
+@export var anim_speed_scale_max: float = 1.8
 
 var _anim_player: AnimationPlayer = null
 var _anim_idle: StringName = &""
@@ -676,12 +920,12 @@ var _anim_ready: bool = false
 
 
 func _process(_delta: float) -> void:
-	if is_cutscene: return
+	if is_cutscene:
+		return
 	if not _anim_ready:
 		_setup_animation()
 		return
 
-	# di udara (lompat): biarkan animasi terakhir tetap berjalan
 	if not is_on_floor():
 		return
 
@@ -722,12 +966,9 @@ func _play_anim(anim_name: StringName, speed_scale: float) -> void:
 		return
 	if _anim_current != anim_name:
 		_anim_current = anim_name
-		_anim_player.play(anim_name, 0.2) # blend 0.2 detik
+		_anim_player.play(anim_name, 0.2)
 	_anim_player.speed_scale = speed_scale
 
-
-# ===== CUTSCENE =====
-var is_cutscene: bool = false
 
 func mulai_cutscene() -> void:
 	is_cutscene = true
@@ -735,6 +976,7 @@ func mulai_cutscene() -> void:
 	if langkah_player and langkah_player.playing:
 		langkah_player.stop()
 	_set_hud_visible(false)
+
 
 func selesai_cutscene() -> void:
 	is_cutscene = false
