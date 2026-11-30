@@ -4,14 +4,14 @@
 [ext_resource type="PackedScene" uid="uid://txasl6e25c0e" path="res://assets/models/kunci_ruangan.glb" id="1_s2p3x"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_rekel"]
-size = Vector3(0.3161621, 0.10839844, 0.57055664)
+size = Vector3(1.0118256, 0.21533203, 2.461731)
 
 [node name="kunci_ruangan" type="StaticBody3D" unique_id=2943954]
 script = ExtResource("1_66rtq")
 
 [node name="Sketchfab_Scene" parent="." unique_id=1734585944 instance=ExtResource("1_s2p3x")]
-transform = Transform3D(0.3089208, 0, 0, 0, 0.0009784679, 0.30891922, 0, -0.30891922, 0.0009784679, 0, 0, 0)
+transform = Transform3D(0.1, 0, 0, 0, 0.0003167342, 0.0999995, 0, -0.0999995, 0.0003167342, 0, 0, 0)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=310220492]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.008098304, 0, -0.06883454)
+transform = Transform3D(0.09, 0, 0, 0, 0.09, 0, 0, 0, 0.09, -0.0022556372, 0.004812012, -0.02751771)
 shape = SubResource("BoxShape3D_rekel")

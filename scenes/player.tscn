@@ -24,13 +24,14 @@ fill_to = Vector2(0.563107, 0)
 shader = ExtResource("2_qhqgy")
 
 [node name="Player" type="CharacterBody3D" unique_id=1826229918]
+transform = Transform3D(0.9, 0, 0, 0, 0.9, 0, 0, 0, 0.9, 0, 0, 0)
 script = ExtResource("1_g2els")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=756599755]
 shape = SubResource("CapsuleShape3D_wnkbs")
 
 [node name="Camera3D" type="Camera3D" parent="." unique_id=1322826401]
-transform = Transform3D(0.9999984, 0.00066026975, 0.0016871288, -0.0006755453, 0.9999587, 0.009069712, -0.0016810707, -0.009070838, 0.99995744, 0, 0.87544566, -0.09523928)
+transform = Transform3D(1.1111094, 0.000733633, 0.0018745876, -0.00075060595, 1.1110653, 0.010077459, -0.0018678564, -0.01007871, 1.1110638, 0, 0.8243236, -0.09523929)
 fov = 63.4
 
 [node name="RayCast3D" type="RayCast3D" parent="Camera3D" unique_id=2139234714]
