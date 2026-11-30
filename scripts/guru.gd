@@ -427,7 +427,8 @@ func _patrol(delta: float, spd: float) -> bool:
 		patrol_wait = randf_range(patrol_wait_min, patrol_wait_max)
 		return false
 
-	agent.target_position = patrol_target
+	if agent.target_position.distance_squared_to(patrol_target) > 0.01:
+		agent.target_position = patrol_target
 	var dir := agent.get_next_path_position() - global_position
 	dir.y = 0
 	if dir.length() < 0.05:

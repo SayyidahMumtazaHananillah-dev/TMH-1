@@ -10,6 +10,8 @@ var _sudah_dilempar: bool = false
 var _cooldown_suara_timer: float = 0.0
 var _cooldown_ambil_timer: float = 0.0
 var _pemegang: Node3D = null
+var _throw_sfx_player: AudioStreamPlayer3D = null
+var _bounce_sfx_player: AudioStreamPlayer3D = null
 
 func _ready() -> void:
 	if not is_in_group("bola"):
@@ -23,6 +25,7 @@ func _ready() -> void:
 		angular_damp = 0.35
 	if not body_entered.is_connected(_on_body_entered):
 		body_entered.connect(_on_body_entered)
+	_setup_audio()
 
 func _physics_process(delta: float) -> void:
 	if _cooldown_suara_timer > 0.0:
@@ -65,6 +68,7 @@ func interact() -> void:
 	_sudah_dilempar = false
 	freeze = true
 	sleeping = false
+	_set_collision_aktif(false)
 	print("⚽ Bola diambil! Tekan E lagi untuk melempar.")
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -106,6 +110,7 @@ func _lempar_bola() -> void:
 			posisi_spawn = acuan.global_position + (arah * jarak_spawn) + Vector3(0, 0.05, 0)
 
 	global_position = posisi_spawn
+	_set_collision_aktif(true)
 	freeze = false
 	sleeping = false
 	linear_velocity = Vector3.ZERO
@@ -113,6 +118,8 @@ func _lempar_bola() -> void:
 
 	var vektor_lempar := (arah_lempar + Vector3(0, dorongan_naik, 0)).normalized() * gaya_lempar
 	apply_central_impulse(vektor_lempar)
+	if _throw_sfx_player != null:
+		_throw_sfx_player.play()
 	print("💨 Bola dilempar pelan!")
 
 func _on_body_entered(body: Node) -> void:
@@ -122,6 +129,8 @@ func _on_body_entered(body: Node) -> void:
 		return
 
 	_cooldown_suara_timer = cooldown_suara
+	if _bounce_sfx_player != null:
+		_bounce_sfx_player.play()
 	print("🔊 BUK! Bola memantul di lantai, menarik perhatian guru!")
 	var guru := get_tree().get_first_node_in_group("guru")
 	if guru:
@@ -129,3 +138,73 @@ func _on_body_entered(body: Node) -> void:
 			guru.selidiki_suara(global_position)
 		elif guru.has_method("dengar_alarm"):
 			guru.dengar_alarm(global_position)
+
+
+func _set_collision_aktif(aktif: bool) -> void:
+	for child in find_children("*", "CollisionShape3D", true, false):
+		(child as CollisionShape3D).disabled = not aktif
+
+
+func _setup_audio() -> void:
+	_throw_sfx_player = AudioStreamPlayer3D.new()
+	_throw_sfx_player.name = "BolaThrowSFX"
+	_throw_sfx_player.stream = _buat_sfx_lempar()
+	_throw_sfx_player.max_distance = 16.0
+	_throw_sfx_player.volume_db = 2.0
+	add_child(_throw_sfx_player)
+
+	_bounce_sfx_player = AudioStreamPlayer3D.new()
+	_bounce_sfx_player.name = "BolaBounceSFX"
+	_bounce_sfx_player.stream = _buat_sfx_pantul()
+	_bounce_sfx_player.max_distance = 22.0
+	_bounce_sfx_player.volume_db = 3.0
+	add_child(_bounce_sfx_player)
+
+
+func _buat_sfx_lempar() -> AudioStreamWAV:
+	var mix_rate := 22050
+	var duration := 0.22
+	var sample_count := int(mix_rate * duration)
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+
+	var lp := 0.0
+	for i in sample_count:
+		var t := float(i) / float(mix_rate)
+		var env := sin(PI * clampf(t / duration, 0.0, 1.0))
+		var noise := randf_range(-1.0, 1.0)
+		var cutoff := lerpf(0.08, 0.35, sin(PI * clampf(t / duration, 0.0, 1.0)))
+		lp = lerpf(lp, noise, cutoff)
+		var whoosh := lp * env * 0.85
+		data.encode_s16(i * 2, int(clampf(whoosh, -0.95, 0.95) * 32767.0))
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = mix_rate
+	wav.stereo = false
+	wav.data = data
+	return wav
+
+
+func _buat_sfx_pantul() -> AudioStreamWAV:
+	var mix_rate := 22050
+	var duration := 0.16
+	var sample_count := int(mix_rate * duration)
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+
+	var phase := 0.0
+	for i in sample_count:
+		var t := float(i) / float(mix_rate)
+		var freq := lerpf(165.0, 62.0, clampf(t / duration, 0.0, 1.0))
+		phase += TAU * freq / float(mix_rate)
+		var env := exp(-22.0 * t)
+		var thud := sin(phase) * env * 0.9
+		data.encode_s16(i * 2, int(clampf(thud, -0.95, 0.95) * 32767.0))
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = mix_rate
+	wav.stereo = false
+	wav.data = data
+	return wav

@@ -12,6 +12,7 @@ const SCENE_LAYAR := "res://scenes/layar_tangkap.tscn"   # ubah kalau file .tscn
 const LOADING_SCENE := "res://scenes/main-menu/loading.tscn"
 const LOADING_META_KEY := "loading_target"
 const FONT_UTAMA := "res://scenes/main-menu/asset/font/chinese_rocks/chinese rocks rg.otf"
+const SFX_SHOCK := "res://assets/sfx/freesound_community-piano-shock-impact-99701.mp3"
 
 static var jumlah_tertangkap := 0
 static var scene_kembali := "res://scenes/main-map/main.tscn"   # scene gameplay yang dimuat lagi saat "Lanjut"
@@ -129,12 +130,41 @@ func _ready() -> void:
 	tombol.grab_focus()
 
 	var fade := create_tween()
-	fade.tween_property(center, "modulate:a", 1.0, 0.45)
+	fade.tween_property(center, "modulate:a", 1.0, 0.25)
 	if lost_heart != null:
-		fade.tween_interval(0.15)
+		fade.tween_interval(0.1)
 		fade.tween_callback(func() -> void:
 			lost_heart.padamkan()
+			_getar_layar(center, 14.0, 0.35)
+			_putar_sfx_shock()
 		)
+
+	var red_tw := create_tween().set_loops()
+	red_tw.tween_property(red_overlay, "color:a", 0.48 if not habis else 0.62, 0.7)
+	red_tw.tween_property(red_overlay, "color:a", 0.22 if not habis else 0.38, 0.7)
+
+
+func _getar_layar(target: Control, kekuatan: float, durasi: float) -> void:
+	var tw := create_tween()
+	var langkah := 8
+	var jeda := durasi / float(langkah)
+	for i in langkah:
+		var faktor := 1.0 - (float(i) / float(langkah))
+		var offset := Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * kekuatan * faktor
+		tw.tween_property(target, "position", offset, jeda)
+	tw.tween_property(target, "position", Vector2.ZERO, 0.04)
+
+
+func _putar_sfx_shock() -> void:
+	if not ResourceLoader.exists(SFX_SHOCK):
+		return
+	var p := AudioStreamPlayer.new()
+	p.stream = load(SFX_SHOCK)
+	p.volume_db = 2.0
+	p.pitch_scale = 0.72
+	add_child(p)
+	p.play()
+	p.finished.connect(p.queue_free)
 
 
 func _buat_label(teks: String, ukuran: int, font_res: Font = null) -> Label:

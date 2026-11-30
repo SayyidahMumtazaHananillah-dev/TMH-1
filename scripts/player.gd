@@ -67,13 +67,34 @@ var _target_f_jenis: String = "" # "" | "paper" | "alarm"
 var _highlight_material: ShaderMaterial = null
 var _highlight_timer: float = 0.0
 var _highlighted_meshes: Array[MeshInstance3D] = []
+var _item_mesh_cache: Dictionary = {}
+var _interact_sphere_shape: SphereShape3D = null
 
 # --- STATUS TERTANGKAP ---
 @export var look_at_guru_speed: float = 8.0       # makin besar = makin cepat menoleh ke guru
 @export var guru_head_height: float = 1.5         # tinggi titik yang dilihat (kepala guru)
 @export var delay_layar_tangkap: float = 2.5   # detik sebelum pindah ke layar hati
+@export var jumpscare_fov: float = 34.0
+@export var jumpscare_shake_strength: float = 0.09
+@export var jumpscare_roll_deg: float = 11.0
 var is_caught: bool = false
 var guru_penangkap: Node3D = null
+
+var _camera_base_fov: float = 63.4
+var _jumpscare_timer: float = 0.0
+var _jumpscare_trauma: float = 0.0
+var _jumpscare_layer: CanvasLayer = null
+var _jumpscare_vignette: ColorRect = null
+var _jumpscare_flash: ColorRect = null
+var _jumpscare_blackout: ColorRect = null
+var _jumpscare_shader_mat: ShaderMaterial = null
+var _jumpscare_sfx_impact: AudioStreamPlayer = null
+var _jumpscare_sfx_shriek: AudioStreamPlayer = null
+var _jumpscare_sfx_sub: AudioStreamPlayer = null
+var _senter_hp_was_visible: bool = false
+var _senter_tengah_was_visible: bool = false
+var _senter_hp_orig_color: Color = Color.WHITE
+var _senter_hp_orig_energy: float = 3.0
 
 # ===== CUTSCENE =====
 var is_cutscene: bool = false
@@ -86,6 +107,7 @@ var is_cutscene: bool = false
 
 
 func _ready() -> void:
+	Engine.max_fps = 60
 	print("ANIM PLAYER: ", find_child("AnimationPlayer", true, false))
 	speed = 4.0
 	sprint_speed = 6.0
@@ -95,16 +117,26 @@ func _ready() -> void:
 	if senter_tengah:
 		senter_tengah.visible = false
 	if ray_cast:
+		ray_cast.position = Vector3.ZERO
 		ray_cast.enabled = true
+		ray_cast.exclude_parent = true
+		ray_cast.add_exception(self)
+		ray_cast.hit_from_inside = true
+		ray_cast.collide_with_areas = true
+		ray_cast.collide_with_bodies = true
 		ray_cast.target_position = Vector3(0, 0, -ray_length)
+	_interact_sphere_shape = SphereShape3D.new()
+	_interact_sphere_shape.radius = 0.35
 	stamina = max_stamina
 	_buat_audio_langkah()
 	if camera:
 		camera_base_pos = camera.position
+		_camera_base_fov = camera.fov
 	_buat_stamina_bar()
 	_buat_preview_kertas_ui()
 	_setup_hud()
 	_buat_highlight_material()
+	_setup_jumpscare_fx()
 
 
 func _setup_hud() -> void:
@@ -119,6 +151,18 @@ func _setup_hud() -> void:
 	if _hud != null:
 		if not _hud.is_in_group("hud"):
 			_hud.add_to_group("hud")
+		_hud.max_lives = 5
+		_hud.max_papers = 5
+		_hud.hold_duration = durasi_store_kertas
+		if _hud.has_method("sync_from_game_manager"):
+			_hud.call("sync_from_game_manager")
+		else:
+			var sudah_kena := clampi(int(GameManager.get("hit_guru_count")) if "hit_guru_count" in GameManager else 0, 0, 5)
+			_hud.set_lives(5 - sudah_kena)
+			var jumlah_kertas := clampi(int(GameManager.get("jumlah_soal")) if "jumlah_soal" in GameManager else 0, 0, 5)
+			_hud.set_paper_count(jumlah_kertas)
+		if not _hud.hold_f_completed.is_connected(_on_hud_hold_f_completed):
+			_hud.hold_f_completed.connect(_on_hud_hold_f_completed)
 
 
 func _buat_highlight_material() -> void:
@@ -178,24 +222,22 @@ func _update_item_highlight(delta: float) -> void:
 		if not is_instance_valid(item) or item == item_dipegang or not item.visible:
 			continue
 		if global_position.distance_squared_to(item.global_position) <= max_dist_sq:
-			for sub in item.find_children("*", "MeshInstance3D", true, false):
-				if sub is MeshInstance3D:
+			var item_id := item.get_instance_id()
+			var meshes: Array
+			if _item_mesh_cache.has(item_id):
+				meshes = _item_mesh_cache[item_id]
+			else:
+				meshes = []
+				for sub in item.find_children("*", "MeshInstance3D", true, false):
+					if sub is MeshInstance3D:
+						meshes.append(sub)
+				_item_mesh_cache[item_id] = meshes
+			for sub in meshes:
+				if is_instance_valid(sub):
 					var mi := sub as MeshInstance3D
 					if mi.material_overlay == null:
 						mi.material_overlay = _highlight_material
 						_highlighted_meshes.append(mi)
-		_hud.max_lives = 5
-		_hud.max_papers = 5
-		_hud.hold_duration = durasi_store_kertas
-		if _hud.has_method("sync_from_game_manager"):
-			_hud.call("sync_from_game_manager")
-		else:
-			var sudah_kena := clampi(int(GameManager.get("hit_guru_count")) if "hit_guru_count" in GameManager else 0, 0, 5)
-			_hud.set_lives(5 - sudah_kena)
-			var jumlah_kertas := clampi(int(GameManager.get("jumlah_soal")) if "jumlah_soal" in GameManager else 0, 0, 5)
-			_hud.set_paper_count(jumlah_kertas)
-		if not _hud.hold_f_completed.is_connected(_on_hud_hold_f_completed):
-			_hud.hold_f_completed.connect(_on_hud_hold_f_completed)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -223,11 +265,61 @@ func _unhandled_input(event: InputEvent) -> void:
 				_coba_interaksi()
 
 
+func _is_node_interactable(obj: Object) -> bool:
+	var n := obj as Node
+	while n != null:
+		if n.has_method("interact") or n.name == "rolling":
+			return true
+		n = n.get_parent()
+	return false
+
+
+func _get_interact_collider() -> Object:
+	if ray_cast and ray_cast.is_colliding():
+		var direct_hit := ray_cast.get_collider()
+		if direct_hit != null and _is_node_interactable(direct_hit):
+			return direct_hit
+
+	if camera == null or _interact_sphere_shape == null:
+		return null
+
+	var space := get_world_3d().direct_space_state
+	var arah := -camera.global_transform.basis.z.normalized()
+	var excludes: Array[RID] = [get_rid()]
+	if item_dipegang is CollisionObject3D:
+		excludes.append((item_dipegang as CollisionObject3D).get_rid())
+
+	var best_obj: Object = null
+	var best_score := 9999.0
+
+	for dist in [0.7, 1.35]:
+		var query := PhysicsShapeQueryParameters3D.new()
+		query.shape = _interact_sphere_shape
+		query.transform = Transform3D(Basis.IDENTITY, camera.global_position + arah * dist)
+		query.exclude = excludes
+		query.collide_with_areas = true
+		query.collide_with_bodies = true
+		var hits := space.intersect_shape(query, 8)
+		for h in hits:
+			var col: Object = h.get("collider")
+			if col == null or col == item_dipegang or not _is_node_interactable(col):
+				continue
+			if col is Node3D:
+				var d := camera.global_position.distance_to((col as Node3D).global_position)
+				if d < best_score:
+					best_score = d
+					best_obj = col
+		if best_obj != null:
+			break
+
+	return best_obj
+
+
 func _sedang_menghadap_target_item() -> bool:
-	if not ray_cast or not ray_cast.is_colliding():
+	var hit_object: Object = _get_interact_collider()
+	if hit_object == null:
 		return false
 
-	var hit_object: Object = ray_cast.get_collider()
 	var target: Node = hit_object as Node
 	while target:
 		if target.has_method("interact"):
@@ -261,11 +353,8 @@ func _sedang_menghadap_target_item() -> bool:
 
 
 func _coba_interaksi() -> void:
-	if not ray_cast:
-		return
-
-	if ray_cast.is_colliding():
-		var hit_object = ray_cast.get_collider()
+	var hit_object := _get_interact_collider()
+	if hit_object != null:
 		var target = hit_object
 		var found = false
 
@@ -346,12 +435,12 @@ func _physics_process(delta: float) -> void:
 
 func _cek_target_interaksi() -> void:
 	_target_f_jenis = ""
-	if not ray_cast or not ray_cast.is_colliding():
+	var hit_object = _get_interact_collider()
+	if hit_object == null:
 		if prompt_label:
 			prompt_label.visible = false
 		return
 
-	var hit_object = ray_cast.get_collider()
 	var target = hit_object
 	var bisa_interaksi = false
 
@@ -436,6 +525,8 @@ func pegang_item(node_item: Node3D, tipe: String) -> bool:
 
 	item_dipegang = node_item
 	_tipe_item_dipegang = tipe
+	if ray_cast and node_item is CollisionObject3D:
+		ray_cast.add_exception(node_item as CollisionObject3D)
 	_sedang_tahan_store = false
 	_timer_store = 0.0
 	_sedang_tahan_alarm = false
@@ -549,6 +640,8 @@ func _lempar_item_dipegang() -> void:
 
 	var item := item_dipegang
 	var tipe := _tipe_item_dipegang
+	if ray_cast and item is CollisionObject3D:
+		ray_cast.remove_exception(item as CollisionObject3D)
 	item_dipegang = null
 	_tipe_item_dipegang = ""
 	_sedang_tahan_store = false
@@ -828,6 +921,7 @@ func tertangkap(guru: Node3D) -> void:
 		prompt_label.visible = false
 
 	print("Player ketangkap oleh: ", guru.name, " | Sisa kesempatan: ", sisa)
+	_mulai_jumpscare()
 	_ke_layar_tangkap()
 
 
@@ -847,6 +941,7 @@ func _ke_layar_tangkap() -> void:
 func bebas() -> void:
 	is_caught = false
 	guru_penangkap = null
+	_hentikan_jumpscare()
 	_set_hud_visible(true)
 
 
@@ -882,8 +977,32 @@ func _proses_tertangkap(delta: float) -> void:
 	if prompt_label:
 		prompt_label.visible = false
 
-	if camera:
-		camera.position = camera.position.lerp(camera_base_pos, 10.0 * delta)
+	_jumpscare_timer += delta
+	_jumpscare_trauma = maxf(0.0, _jumpscare_trauma - delta * 0.52)
+	var shake_mag := _jumpscare_trauma * _jumpscare_trauma
+
+	if _jumpscare_shader_mat != null:
+		_jumpscare_shader_mat.set_shader_parameter("intensity", clampf(_jumpscare_trauma + 0.25, 0.0, 1.2))
+
+	if senter_hp != null:
+		if _jumpscare_timer < 0.9:
+			var strobe_on := fmod(_jumpscare_timer * 24.0, 2.0) < 1.35
+			senter_hp.visible = strobe_on
+			senter_hp.light_energy = 7.5 if strobe_on else 1.5
+			senter_hp.light_color = Color(1.0, 0.25, 0.2) if fmod(_jumpscare_timer * 15.0, 2.0) < 1.0 else Color(0.95, 0.95, 1.0)
+		else:
+			senter_hp.visible = true
+			senter_hp.light_energy = 4.5
+			senter_hp.light_color = Color(1.0, 0.35, 0.3)
+
+	if camera != null:
+		var lunge_offset := Vector3(0.0, 0.0, -0.16 * minf(_jumpscare_timer * 6.0, 1.0))
+		var pos_jitter := Vector3(
+			randf_range(-1.0, 1.0),
+			randf_range(-1.0, 1.0),
+			randf_range(-0.5, 0.5)
+		) * (jumpscare_shake_strength * shake_mag)
+		camera.position = camera_base_pos + lunge_offset + pos_jitter
 
 	if guru_penangkap == null or not is_instance_valid(guru_penangkap) or camera == null:
 		return
@@ -894,14 +1013,201 @@ func _proses_tertangkap(delta: float) -> void:
 	if jarak_datar < 0.001:
 		return
 
-	var t := clampf(look_at_guru_speed * delta, 0.0, 1.0)
+	var whip_speed := look_at_guru_speed * 3.0
+	var t := clampf(whip_speed * delta, 0.0, 1.0)
 	var yaw_target := atan2(-arah.x, -arah.z)
 	rotation.y = lerp_angle(rotation.y, yaw_target, t)
 
 	var pitch_target := clampf(atan2(arah.y, jarak_datar), deg_to_rad(-80.0), deg_to_rad(80.0))
-	camera.rotation.x = lerpf(camera.rotation.x, pitch_target, t)
-	camera.rotation.y = 0.0
-	camera.rotation.z = 0.0
+	var pitch_jitter := randf_range(-0.04, 0.04) * shake_mag
+	camera.rotation.x = lerpf(camera.rotation.x, pitch_target, t) + pitch_jitter
+	camera.rotation.y = randf_range(-0.035, 0.035) * shake_mag
+	camera.rotation.z = deg_to_rad(randf_range(-jumpscare_roll_deg, jumpscare_roll_deg) * shake_mag)
+
+
+func _setup_jumpscare_fx() -> void:
+	_jumpscare_layer = CanvasLayer.new()
+	_jumpscare_layer.name = "JumpscareFXLayer"
+	_jumpscare_layer.layer = 50
+	_jumpscare_layer.visible = false
+	add_child(_jumpscare_layer)
+
+	var root_ctrl := Control.new()
+	root_ctrl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root_ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_jumpscare_layer.add_child(root_ctrl)
+
+	var sh := Shader.new()
+	sh.code = """
+shader_type canvas_item;
+uniform float intensity : hint_range(0.0, 1.5) = 0.8;
+
+float hash(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+void fragment() {
+	vec2 uv = UV;
+	vec2 centered = uv - vec2(0.5);
+	float dist = length(centered) * 1.414;
+	float vig = smoothstep(0.28, 1.05, dist);
+	float pulse = 0.85 + 0.15 * sin(TIME * 26.0);
+	float noise = hash(vec2(floor(uv.x * 260.0), floor(uv.y * 160.0)) + TIME * 31.0);
+	float scan = step(0.92, hash(vec2(floor(uv.y * 90.0), floor(TIME * 40.0))));
+	float alpha = clamp(vig * (0.45 + 0.42 * intensity) * pulse + noise * 0.16 * intensity + scan * 0.18 * intensity, 0.0, 0.92);
+	vec3 col = mix(vec3(0.45, 0.0, 0.02), vec3(0.04, 0.0, 0.0), vig * 0.65);
+	col += vec3(0.8, 0.05, 0.05) * scan * 0.35;
+	COLOR = vec4(col, alpha);
+}
+"""
+	_jumpscare_shader_mat = ShaderMaterial.new()
+	_jumpscare_shader_mat.shader = sh
+
+	_jumpscare_vignette = ColorRect.new()
+	_jumpscare_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_jumpscare_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_jumpscare_vignette.material = _jumpscare_shader_mat
+	root_ctrl.add_child(_jumpscare_vignette)
+
+	_jumpscare_flash = ColorRect.new()
+	_jumpscare_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_jumpscare_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_jumpscare_flash.color = Color(1.0, 1.0, 1.0, 0.0)
+	root_ctrl.add_child(_jumpscare_flash)
+
+	_jumpscare_blackout = ColorRect.new()
+	_jumpscare_blackout.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_jumpscare_blackout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_jumpscare_blackout.color = Color(0.0, 0.0, 0.0, 0.0)
+	root_ctrl.add_child(_jumpscare_blackout)
+
+	_jumpscare_sfx_impact = AudioStreamPlayer.new()
+	_jumpscare_sfx_impact.name = "JumpscareImpactSFX"
+	_jumpscare_sfx_impact.stream = preload("res://assets/sfx/freesound_community-piano-shock-impact-99701.mp3")
+	_jumpscare_sfx_impact.volume_db = 8.0
+	add_child(_jumpscare_sfx_impact)
+
+	_jumpscare_sfx_sub = AudioStreamPlayer.new()
+	_jumpscare_sfx_sub.name = "JumpscareSubSFX"
+	_jumpscare_sfx_sub.stream = preload("res://assets/sfx/universfield-appearance-017-131801.mp3")
+	_jumpscare_sfx_sub.volume_db = 6.0
+	_jumpscare_sfx_sub.pitch_scale = 0.8
+	add_child(_jumpscare_sfx_sub)
+
+	_jumpscare_sfx_shriek = AudioStreamPlayer.new()
+	_jumpscare_sfx_shriek.name = "JumpscareShriekSFX"
+	_jumpscare_sfx_shriek.stream = _buat_sfx_jumpscare_shriek()
+	_jumpscare_sfx_shriek.volume_db = 5.0
+	add_child(_jumpscare_sfx_shriek)
+
+
+func _buat_sfx_jumpscare_shriek() -> AudioStreamWAV:
+	var mix_rate := 22050
+	var duration := 1.45
+	var sample_count := int(mix_rate * duration)
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+
+	var phase1 := 0.0
+	var phase2 := 0.0
+	var phase3 := 0.0
+	var sub_phase := 0.0
+
+	for i in sample_count:
+		var t := float(i) / float(mix_rate)
+		var env := 1.0
+		if t < 0.015:
+			env = t / 0.015
+		else:
+			env = exp(-2.1 * (t - 0.015))
+
+		# Sub-bass slam sweep (120 Hz -> 36 Hz)
+		var sub_freq := lerpf(120.0, 36.0, clampf(t / 0.25, 0.0, 1.0))
+		sub_phase += TAU * sub_freq / float(mix_rate)
+		var sub := sin(sub_phase) * exp(-5.0 * t) * 0.95
+
+		# Dissonant horror shriek with harsh FM wobble
+		var vib := sin(TAU * 28.0 * t) * 45.0
+		phase1 += TAU * (740.0 + vib) / float(mix_rate)
+		phase2 += TAU * (788.0 - vib * 0.7) / float(mix_rate)
+		phase3 += TAU * (1495.0 + vib * 1.4) / float(mix_rate)
+
+		var screech := sin(phase1) * 0.45 + sin(phase2) * 0.45 + sin(phase3) * 0.35
+		# Hard clip distortion for raw horror sting
+		screech = clampf(screech * 2.4, -0.85, 0.85)
+		var grit := randf_range(-1.0, 1.0) * 0.38 * exp(-1.6 * t)
+
+		var mixed := clampf((sub + screech * 0.65 + grit) * env, -0.98, 0.98)
+		var pcm := int(mixed * 32767.0)
+		data.encode_s16(i * 2, pcm)
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = mix_rate
+	wav.stereo = false
+	wav.data = data
+	return wav
+
+
+func _mulai_jumpscare() -> void:
+	_jumpscare_timer = 0.0
+	_jumpscare_trauma = 1.0
+
+	if _jumpscare_layer != null:
+		_jumpscare_layer.visible = true
+	if _jumpscare_blackout != null:
+		_jumpscare_blackout.color = Color(0.0, 0.0, 0.0, 0.0)
+	if _jumpscare_flash != null:
+		_jumpscare_flash.color = Color(1.0, 1.0, 1.0, 0.95)
+		var flash_tw := create_tween()
+		flash_tw.tween_property(_jumpscare_flash, "color", Color(0.95, 0.05, 0.05, 0.7), 0.06)
+		flash_tw.tween_property(_jumpscare_flash, "color", Color(1.0, 1.0, 1.0, 0.5), 0.04)
+		flash_tw.tween_property(_jumpscare_flash, "color", Color(0.75, 0.0, 0.0, 0.0), 0.28)
+
+	if _jumpscare_blackout != null and delay_layar_tangkap > 0.25:
+		var black_tw := create_tween()
+		black_tw.tween_interval(maxf(0.1, delay_layar_tangkap - 0.14))
+		black_tw.tween_property(_jumpscare_blackout, "color", Color(0.0, 0.0, 0.0, 1.0), 0.12)
+
+	if senter_hp != null:
+		_senter_hp_was_visible = senter_hp.visible
+		_senter_hp_orig_color = senter_hp.light_color
+		_senter_hp_orig_energy = senter_hp.light_energy
+		senter_hp.visible = true
+	if senter_tengah != null:
+		_senter_tengah_was_visible = senter_tengah.visible
+		senter_tengah.visible = true
+
+	if camera != null:
+		var fov_tw := create_tween()
+		fov_tw.tween_property(camera, "fov", jumpscare_fov, 0.11).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+
+	if _jumpscare_sfx_impact != null:
+		_jumpscare_sfx_impact.play()
+	if _jumpscare_sfx_sub != null:
+		_jumpscare_sfx_sub.play()
+	if _jumpscare_sfx_shriek != null:
+		_jumpscare_sfx_shriek.play()
+
+
+func _hentikan_jumpscare() -> void:
+	_jumpscare_trauma = 0.0
+	_jumpscare_timer = 0.0
+	if _jumpscare_layer != null:
+		_jumpscare_layer.visible = false
+	if camera != null:
+		camera.fov = _camera_base_fov
+		camera.position = camera_base_pos
+		camera.rotation.z = 0.0
+	if senter_hp != null:
+		senter_hp.visible = _senter_hp_was_visible
+		senter_hp.light_color = _senter_hp_orig_color
+		senter_hp.light_energy = _senter_hp_orig_energy
+	if senter_tengah != null:
+		senter_tengah.visible = _senter_tengah_was_visible
+	for p in [_jumpscare_sfx_impact, _jumpscare_sfx_sub, _jumpscare_sfx_shriek]:
+		if p != null and p.playing:
+			p.stop()
 
 
 # =====================================================================

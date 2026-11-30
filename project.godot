@@ -16,6 +16,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 
 config/name="Main"
 run/main_scene="uid://b6ju5rp2w4oj8"
+run/max_fps=60
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
 
@@ -26,6 +27,11 @@ GameManager="*uid://c7g6rjf2y82hl"
 [display]
 
 window/stretch/mode="canvas_items"
+window/vsync/vsync_mode=1
+
+[physics]
+
+common/max_physics_steps_per_frame=4
 
 [filesystem]
 
