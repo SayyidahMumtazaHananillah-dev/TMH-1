@@ -67,6 +67,7 @@
 [ext_resource type="PackedScene" uid="uid://ccg13q61dimps" path="res://scenes/kunci_ruangan.tscn" id="62_dk204"]
 [ext_resource type="AudioStream" uid="uid://bt2cfwnvdj43m" path="res://assets/sfx/freesound_community-night-ambience-17064.mp3" id="65_g5u2u"]
 [ext_resource type="PackedScene" path="res://scenes/pause/pause_menu.tscn" id="67_iebco"]
+[ext_resource type="NavigationMesh" path="res://assets/navmesh_main.res" id="68_navmesh"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_bx8n8"]
 size = Vector3(4.15527, 4.09094, 9.05591)
@@ -1769,8 +1770,6 @@ script = SubResource("GDScript_4w656")
 [node name="Guru" parent="." unique_id=151006125 instance=ExtResource("54_n8b7y")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12.760235, 0.16268283, -0.46248507)
 
-[node name="NavAgent" type="NavigationAgent3D" parent="Guru" unique_id=786030451]
-
 [node name="HUD" type="CanvasLayer" parent="." unique_id=1619006195]
 script = SubResource("GDScript_g5u2u")
 
@@ -1997,5 +1996,8 @@ stream = ExtResource("65_g5u2u")
 autoplay = true
 
 [node name="PauseMenu" parent="." unique_id=1010630750 instance=ExtResource("67_iebco")]
+
+[node name="NavigationRegion3D" type="NavigationRegion3D" parent="." unique_id=1948572613]
+navigation_mesh = ExtResource("68_navmesh")
 
 [connection signal="finished" from="AudioStreamPlayer" to="." method="_on_audio_stream_player_finished"]

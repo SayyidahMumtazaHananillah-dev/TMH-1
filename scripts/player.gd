@@ -91,10 +91,12 @@ var _jumpscare_shader_mat: ShaderMaterial = null
 var _jumpscare_sfx_impact: AudioStreamPlayer = null
 var _jumpscare_sfx_shriek: AudioStreamPlayer = null
 var _jumpscare_sfx_sub: AudioStreamPlayer = null
+static var _cached_shriek_wav: AudioStreamWAV = null
 var _senter_hp_was_visible: bool = false
 var _senter_tengah_was_visible: bool = false
 var _senter_hp_orig_color: Color = Color.WHITE
 var _senter_hp_orig_energy: float = 3.0
+var _senter_hp_orig_shadow: bool = true
 
 # ===== CUTSCENE =====
 var is_cutscene: bool = false
@@ -137,6 +139,11 @@ func _ready() -> void:
 	_setup_hud()
 	_buat_highlight_material()
 	_setup_jumpscare_fx()
+	var siswa_node := find_child("siswa", true, false)
+	if siswa_node != null:
+		for child in siswa_node.find_children("*", "MeshInstance3D", true, false):
+			if child is MeshInstance3D:
+				(child as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _setup_hud() -> void:
@@ -188,7 +195,7 @@ func _update_item_highlight(delta: float) -> void:
 	_highlight_timer -= delta
 	if _highlight_timer > 0.0:
 		return
-	_highlight_timer = 0.15
+	_highlight_timer = 0.3
 
 	for mi in _highlighted_meshes:
 		if is_instance_valid(mi) and mi.material_overlay == _highlight_material:
@@ -985,13 +992,12 @@ func _proses_tertangkap(delta: float) -> void:
 		_jumpscare_shader_mat.set_shader_parameter("intensity", clampf(_jumpscare_trauma + 0.25, 0.0, 1.2))
 
 	if senter_hp != null:
+		senter_hp.visible = true
 		if _jumpscare_timer < 0.9:
-			var strobe_on := fmod(_jumpscare_timer * 24.0, 2.0) < 1.35
-			senter_hp.visible = strobe_on
-			senter_hp.light_energy = 7.5 if strobe_on else 1.5
-			senter_hp.light_color = Color(1.0, 0.25, 0.2) if fmod(_jumpscare_timer * 15.0, 2.0) < 1.0 else Color(0.95, 0.95, 1.0)
+			var strobe_on := fmod(_jumpscare_timer * 8.0, 2.0) < 1.35
+			senter_hp.light_energy = 7.5 if strobe_on else 1.2
+			senter_hp.light_color = Color(1.0, 0.25, 0.2) if fmod(_jumpscare_timer * 6.0, 2.0) < 1.0 else Color(0.95, 0.95, 1.0)
 		else:
-			senter_hp.visible = true
 			senter_hp.light_energy = 4.5
 			senter_hp.light_color = Color(1.0, 0.35, 0.3)
 
@@ -1096,14 +1102,23 @@ void fragment() {
 
 	_jumpscare_sfx_shriek = AudioStreamPlayer.new()
 	_jumpscare_sfx_shriek.name = "JumpscareShriekSFX"
-	_jumpscare_sfx_shriek.stream = _buat_sfx_jumpscare_shriek()
+	# Defer heavy audio generation to avoid FPS spike during loading
+	call_deferred("_generate_shriek_deferred")
 	_jumpscare_sfx_shriek.volume_db = 5.0
 	add_child(_jumpscare_sfx_shriek)
 
 
+func _generate_shriek_deferred() -> void:
+	if _jumpscare_sfx_shriek != null:
+		_jumpscare_sfx_shriek.stream = _buat_sfx_jumpscare_shriek()
+
+
 func _buat_sfx_jumpscare_shriek() -> AudioStreamWAV:
-	var mix_rate := 22050
-	var duration := 1.45
+	if _cached_shriek_wav != null:
+		return _cached_shriek_wav
+
+	var mix_rate := 16000
+	var duration := 1.1
 	var sample_count := int(mix_rate * duration)
 	var data := PackedByteArray()
 	data.resize(sample_count * 2)
@@ -1146,7 +1161,55 @@ func _buat_sfx_jumpscare_shriek() -> AudioStreamWAV:
 	wav.mix_rate = mix_rate
 	wav.stereo = false
 	wav.data = data
+	_cached_shriek_wav = wav
 	return wav
+
+
+func warmup_for_gameplay() -> void:
+	if _jumpscare_sfx_shriek != null and _jumpscare_sfx_shriek.stream == null:
+		_jumpscare_sfx_shriek.stream = _buat_sfx_jumpscare_shriek()
+
+	var hp_vis := false
+	var hp_energy := 3.0
+	if senter_hp != null:
+		hp_vis = senter_hp.visible
+		hp_energy = senter_hp.light_energy
+		senter_hp.light_energy = 0.001
+		senter_hp.visible = true
+
+	var tengah_vis := false
+	var tengah_energy := 3.0
+	if senter_tengah != null:
+		tengah_vis = senter_tengah.visible
+		tengah_energy = senter_tengah.light_energy
+		senter_tengah.light_energy = 0.001
+		senter_tengah.visible = true
+
+	var vig_alpha := 1.0
+	if _jumpscare_layer != null:
+		if _jumpscare_vignette != null:
+			vig_alpha = _jumpscare_vignette.modulate.a
+			_jumpscare_vignette.modulate.a = 0.004
+		if _jumpscare_flash != null:
+			_jumpscare_flash.color.a = 0.0
+		if _jumpscare_blackout != null:
+			_jumpscare_blackout.color.a = 0.0
+		if _jumpscare_shader_mat != null:
+			_jumpscare_shader_mat.set_shader_parameter("intensity", 0.05)
+		_jumpscare_layer.visible = true
+
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	if _jumpscare_layer != null:
+		_jumpscare_layer.visible = false
+		if _jumpscare_vignette != null:
+			_jumpscare_vignette.modulate.a = vig_alpha
+	if senter_hp != null and is_instance_valid(senter_hp):
+		senter_hp.visible = hp_vis
+		senter_hp.light_energy = hp_energy
+	if senter_tengah != null and is_instance_valid(senter_tengah):
+		senter_tengah.visible = tengah_vis
 
 
 func _mulai_jumpscare() -> void:
@@ -1173,6 +1236,8 @@ func _mulai_jumpscare() -> void:
 		_senter_hp_was_visible = senter_hp.visible
 		_senter_hp_orig_color = senter_hp.light_color
 		_senter_hp_orig_energy = senter_hp.light_energy
+		_senter_hp_orig_shadow = senter_hp.shadow_enabled
+		senter_hp.shadow_enabled = false
 		senter_hp.visible = true
 	if senter_tengah != null:
 		_senter_tengah_was_visible = senter_tengah.visible
@@ -1200,6 +1265,7 @@ func _hentikan_jumpscare() -> void:
 		camera.position = camera_base_pos
 		camera.rotation.z = 0.0
 	if senter_hp != null:
+		senter_hp.shadow_enabled = _senter_hp_orig_shadow
 		senter_hp.visible = _senter_hp_was_visible
 		senter_hp.light_color = _senter_hp_orig_color
 		senter_hp.light_energy = _senter_hp_orig_energy

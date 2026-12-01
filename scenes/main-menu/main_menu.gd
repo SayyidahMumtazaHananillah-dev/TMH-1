@@ -520,6 +520,10 @@ func _close_book() -> void:
 # =====================================================================
 func _on_play() -> void:
 	_save_settings()
+	var gm := get_node_or_null("/root/GameManager")
+	if gm != null and gm.has_method("reset_status_run"):
+		gm.call("reset_status_run")
+	LayarTangkap.jumlah_tertangkap = 0
 	if game_scene != "":
 		get_tree().change_scene_to_file(game_scene)
 	else:

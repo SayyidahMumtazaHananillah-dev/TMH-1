@@ -31,7 +31,7 @@ const STORY: Array = [
 @export var autoplay: bool = true
 
 @export_group("Navigasi")
-@export_file("*.tscn") var main_menu_scene: String = "res://scenes/main_menu.tscn"
+@export_file("*.tscn") var main_menu_scene: String = "res://scenes/main-menu/main_menu.tscn"
 ## Kosongkan bila tidak ada opsi "Coba Lagi".
 @export_file("*.tscn") var retry_scene: String = ""
 

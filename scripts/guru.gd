@@ -4,17 +4,17 @@ signal player_caught
 signal stunned
 
 # --- gerak ---
-@export var patrol_speed: float = 1.2
-@export var walk_speed: float = 1.5
-@export var run_speed: float = 3.0
-@export var detect_range: float = 15.0
-@export var run_range: float = 6.0
+@export var patrol_speed: float = 1.6
+@export var walk_speed: float = 1.8
+@export var run_speed: float = 3.2
+@export var detect_range: float = 16.0
+@export var run_range: float = 7.0
 @export var gravity: float = 20.0
 
 # --- patroli ---
-@export var patrol_radius: float = 40.0
-@export var patrol_wait_min: float = 0.8
-@export var patrol_wait_max: float = 2.0
+@export var patrol_radius: float = 80.0
+@export var patrol_wait_min: float = 0.2
+@export var patrol_wait_max: float = 0.75
 
 # --- tangkap ---
 @export var catch_distance: float = 1.0
@@ -29,6 +29,10 @@ signal stunned
 
 # --- alarm / suara ---
 @export var alert_duration: float = 15.0
+
+# --- penglihatan (LOS) ---
+@export var fov_angle: float = 160.0
+@export var hearing_range: float = 5.0
 
 var agent: NavigationAgent3D
 var player: Node3D
@@ -68,6 +72,29 @@ var anim_walk := ""
 var anim_run := ""
 var anim_stun := ""
 
+# --- LOS (line of sight) ---
+var _los_timer: float = 0.0
+var _can_see: bool = false
+var _last_seen_pos: Vector3 = Vector3.ZERO
+var _was_in_chase_state: bool = false
+var _los_ray_params: PhysicsRayQueryParameters3D = null
+var _eye_offset := Vector3(0.0, 1.5, 0.0)
+
+# --- door interaction ---
+var _cached_doors: Array = []
+var _doors_cached: bool = false
+var _door_check_timer: float = 0.0
+
+# --- patrol order & navigation ---
+var _patrol_visit_index: int = 0
+var _shuffled_waypoints: Array[Vector3] = []
+var _nav_ready: bool = false
+var _move_last_pos: Vector3 = Vector3.ZERO
+var _move_stuck_timer: float = 0.0
+var _unstick_timer: float = 0.0
+var _unstick_side: float = 1.0
+
+
 func _ready() -> void:
 	add_to_group("guru")
 	home = global_position
@@ -78,6 +105,11 @@ func _ready() -> void:
 	else:
 		agent = NavigationAgent3D.new()
 		add_child(agent)
+
+	agent.path_desired_distance = 0.65
+	agent.target_desired_distance = 0.9
+	agent.path_max_distance = 1.5
+	agent.avoidance_enabled = false
 
 	player = get_tree().get_first_node_in_group("player")
 
@@ -97,10 +129,36 @@ func _ready() -> void:
 
 	_setup_hit_area()
 	_setup_audio()
-	_collect_school_waypoints()
 	_last_pos = global_position
+	# Defer heavy init to prevent FPS spike during loading
+	call_deferred("_deferred_init")
+
+
+func _deferred_init() -> void:
+	# Wait for navigation map & baked region polygons to finish synchronization
+	var nav_map := agent.get_navigation_map()
+	var tries := 0
+	while tries < 60:
+		var regs := NavigationServer3D.map_get_regions(nav_map)
+		if regs.size() > 0 and NavigationServer3D.map_get_iteration_id(nav_map) > 0:
+			var probe := NavigationServer3D.map_get_closest_point(nav_map, home)
+			if probe != Vector3.ZERO:
+				break
+		NavigationServer3D.map_force_update(nav_map)
+		tries += 1
+		await get_tree().physics_frame
+		nav_map = agent.get_navigation_map()
+
+	_cache_doors()
+	_collect_school_waypoints()
+	_shuffle_patrol_order()
+	_nav_ready = true
 	_warmup_meshes()
 
+
+# =====================================================================
+# AUDIO SETUP
+# =====================================================================
 
 func _setup_audio() -> void:
 	_footstep_player = AudioStreamPlayer3D.new()
@@ -127,18 +185,119 @@ func _setup_audio() -> void:
 	add_child(_chase_music_player)
 
 
+# =====================================================================
+# WAYPOINT COLLECTION — covers entire map
+# =====================================================================
+
+func _get_level_root() -> Node:
+	var p := get_parent()
+	if p != null and p != get_tree().root:
+		return p
+	if get_tree().current_scene != null:
+		return get_tree().current_scene
+	return p
+
+
+func _snap_to_nav(nav_map: RID, pos: Vector3) -> Vector3:
+	if not nav_map.is_valid() or NavigationServer3D.map_get_iteration_id(nav_map) == 0:
+		return pos
+	var snap := NavigationServer3D.map_get_closest_point(nav_map, pos)
+	if snap == Vector3.ZERO and pos.distance_to(Vector3.ZERO) > 4.0:
+		return pos
+	return snap
+
+
+func _is_reachable(nav_map: RID, from_pos: Vector3, to_pos: Vector3) -> bool:
+	if not nav_map.is_valid() or NavigationServer3D.map_get_iteration_id(nav_map) == 0:
+		return false
+	var path := NavigationServer3D.map_get_path(nav_map, from_pos, to_pos, true)
+	if path.is_empty():
+		return false
+	return path[path.size() - 1].distance_to(to_pos) < 1.2
+
+
 func _collect_school_waypoints() -> void:
 	_school_waypoints.clear()
-	var scene := get_tree().current_scene
-	if scene != null:
-		var spawn_root := scene.get_node_or_null("ItemSpawnPoints")
-		if spawn_root != null:
-			for c in spawn_root.find_children("*", "Marker3D", true, false):
-				if c is Marker3D:
-					_school_waypoints.append((c as Marker3D).global_position)
+	var scene := _get_level_root()
+	if scene == null:
+		_school_waypoints.append(home)
+		return
+
+	var nav_map := agent.get_navigation_map()
+	var has_nav := nav_map.is_valid() and NavigationServer3D.map_get_iteration_id(nav_map) > 0
+	var start_snap := _snap_to_nav(nav_map, home) if has_nav else home
+
+	# 1. Room Marker3Ds inside ItemSpawnPoints (kelas, lab, mm, kantin)
+	var spawn_root := scene.get_node_or_null("ItemSpawnPoints")
+	if spawn_root != null:
+		for c in spawn_root.find_children("*", "Marker3D", true, false):
+			if c is Marker3D:
+				_try_add_waypoint((c as Marker3D).global_position, nav_map, has_nav, start_snap, 3.0)
+
+	# 2. Any other Marker3D in level
+	for c in scene.find_children("*", "Marker3D", true, false):
+		if c is Marker3D:
+			_try_add_waypoint((c as Marker3D).global_position, nav_map, has_nav, start_snap, 4.0)
+
+	# 3. Unlocked door thresholds so Guru regularly walks into rooms
+	for door in _cached_doors:
+		if not is_instance_valid(door) or not (door is Node3D):
+			continue
+		if _is_door_locked_closed(door):
+			continue
+		_try_add_waypoint((door as Node3D).global_position, nav_map, has_nav, start_snap, 2.5)
+
+	# 4. Full school floor + courtyard grid scan
+	if has_nav:
+		for gx in range(-10, 17, 4):
+			for gz in range(-78, 17, 5):
+				var test_pos := Vector3(float(gx), 0.25, float(gz))
+				if gz >= -2:
+					test_pos.y = -1.2
+				_try_add_waypoint(test_pos, nav_map, true, start_snap, 4.5, 3.2)
+
+	if _school_waypoints.is_empty():
+		_school_waypoints.append(start_snap if has_nav else home)
+	print("GURU: ", _school_waypoints.size(), " patrol waypoints collected")
+
+
+func _try_add_waypoint(raw_pos: Vector3, nav_map: RID, has_nav: bool, start_snap: Vector3, min_spacing: float, max_snap_dist: float = 3.5) -> void:
+	var candidate := raw_pos
+	if has_nav:
+		var snap := NavigationServer3D.map_get_closest_point(nav_map, raw_pos)
+		if snap == Vector3.ZERO and raw_pos.distance_to(Vector3.ZERO) > 4.0:
+			return
+		# Ignore roof / bookshelf top polygons
+		if snap.y < -1.5 or snap.y > 1.8:
+			return
+		var horiz_dist := Vector2(snap.x - raw_pos.x, snap.z - raw_pos.z).length()
+		if horiz_dist > max_snap_dist:
+			return
+		if not _is_reachable(nav_map, start_snap, snap):
+			return
+		candidate = snap
+	if not _is_near_existing_wp(candidate, min_spacing):
+		_school_waypoints.append(candidate)
+
+
+func _is_near_existing_wp(pos: Vector3, min_dist: float) -> bool:
+	for wp in _school_waypoints:
+		if wp.distance_to(pos) < min_dist:
+			return true
+	return false
+
+
+func _shuffle_patrol_order() -> void:
 	if _school_waypoints.is_empty():
 		_school_waypoints.append(home)
+	_shuffled_waypoints = _school_waypoints.duplicate()
+	_shuffled_waypoints.shuffle()
+	_patrol_visit_index = 0
 
+
+# =====================================================================
+# MESH WARMUP — spread across frames to avoid spike
+# =====================================================================
 
 func _warmup_meshes() -> void:
 	var meshes: Array[MeshInstance3D] = []
@@ -150,14 +309,131 @@ func _warmup_meshes() -> void:
 			meshes.append(mi)
 	if meshes.is_empty():
 		return
-	await get_tree().process_frame
-	await get_tree().process_frame
+	for i in 4:
+		await get_tree().process_frame
 	for mi in meshes:
 		if is_instance_valid(mi):
 			mi.extra_cull_margin = 0.0
 			mi.ignore_occlusion_culling = false
 
-# area untuk mendeteksi sapu / bola yang mengenai guru
+
+# =====================================================================
+# LINE OF SIGHT
+# =====================================================================
+
+func _can_see_player() -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+
+	var from := global_position + _eye_offset
+	var to := player.global_position + Vector3(0.0, 1.0, 0.0)
+	var flat_dist := Vector2(from.x - to.x, from.z - to.z).length()
+
+	# Player very close → always detected (hearing range, still needs wall check)
+	if flat_dist > hearing_range:
+		# FOV check (cheap, skip raycast if outside FOV)
+		var dir_to_player := (to - from)
+		dir_to_player.y = 0.0
+		if dir_to_player.length() > 0.01:
+			dir_to_player = dir_to_player.normalized()
+			var forward := -global_transform.basis.z
+			forward.y = 0.0
+			if forward.length() > 0.01:
+				forward = forward.normalized()
+				var angle := rad_to_deg(acos(clampf(forward.dot(dir_to_player), -1.0, 1.0)))
+				if angle > fov_angle * 0.5:
+					return false
+
+	# Raycast wall check
+	return _raycast_clear(from, to)
+
+
+func _raycast_clear(from: Vector3, to: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	if _los_ray_params == null:
+		_los_ray_params = PhysicsRayQueryParameters3D.new()
+		_los_ray_params.collide_with_areas = false
+		_los_ray_params.collide_with_bodies = true
+	_los_ray_params.from = from
+	_los_ray_params.to = to
+	_los_ray_params.exclude = [get_rid()]
+	var hit := space.intersect_ray(_los_ray_params)
+	if hit.is_empty():
+		return true
+	var collider = hit.get("collider")
+	if collider == player:
+		return true
+	if collider is Node and (collider as Node).is_in_group("player"):
+		return true
+	return false
+
+
+# =====================================================================
+# DOOR INTERACTION — guru can open unlocked doors
+# =====================================================================
+
+func _cache_doors() -> void:
+	_cached_doors.clear()
+	var scene := _get_level_root()
+	if scene == null:
+		_doors_cached = true
+		return
+	for child in scene.find_children("*", "Node3D", true, false):
+		if not child.has_method("interact") or not "sudah_terbuka" in child:
+			continue
+		var dname := String(child.name).to_lower()
+		if dname.contains("rolling") or dname.contains("gerbang"):
+			continue
+		_cached_doors.append(child)
+	_doors_cached = true
+
+
+func _is_door_locked_closed(door: Node) -> bool:
+	if door == null or not is_instance_valid(door):
+		return false
+	if "sudah_terbuka" in door and bool(door.get("sudah_terbuka")):
+		return false
+	if "nomor_pintu" in door:
+		var nomor := int(door.get("nomor_pintu"))
+		if nomor == 1 or nomor == 2 or nomor == 3:
+			return true
+	return false
+
+
+func _try_open_nearby_doors() -> void:
+	if not _doors_cached:
+		_cache_doors()
+	for door in _cached_doors:
+		if not is_instance_valid(door) or not (door is Node3D):
+			continue
+		var d := door as Node3D
+		if "sudah_terbuka" in d and bool(d.get("sudah_terbuka")):
+			continue
+		if global_position.distance_to(d.global_position) > 2.6:
+			continue
+		if _is_door_locked_closed(d):
+			continue
+		d.interact()
+
+
+func _has_blocking_locked_door_ahead(move_dir: Vector3) -> bool:
+	for door in _cached_doors:
+		if not is_instance_valid(door) or not (door is Node3D):
+			continue
+		if not _is_door_locked_closed(door):
+			continue
+		var d := door as Node3D
+		var delta := d.global_position - global_position
+		delta.y = 0.0
+		if delta.length() < 2.2 and delta.dot(move_dir) > 0.15:
+			return true
+	return false
+
+
+# =====================================================================
+# HIT AREA & STUN
+# =====================================================================
+
 func _setup_hit_area() -> void:
 	var area := Area3D.new()
 	area.name = "HitArea"
@@ -185,7 +461,6 @@ func _on_hit(node: Node) -> void:
 func kena_sapu(durasi: float = 30.0) -> void:
 	stun(durasi)
 
-# bisa dipanggil dari script lain: guru.stun() atau guru.stun(30.0)
 func stun(duration: float = -1.0) -> void:
 	if caught or stun_left > 0.0 or immune_left > 0.0:
 		return
@@ -194,12 +469,13 @@ func stun(duration: float = -1.0) -> void:
 	catch_timer = 0.0
 	has_target = false
 	investigate_left = 0.0
+	_was_in_chase_state = false
+	_last_seen_pos = Vector3.ZERO
 	_update_stun_hud(stun_left)
 	_stop_audio()
 	stunned.emit()
 	print("GURU KENA! diam selama ", stun_left, " detik")
 
-# dipanggil bola pantul: guru mendatangi sumber suara
 func selidiki_suara(posisi: Vector3, durasi: float = 10.0) -> void:
 	if caught or stun_left > 0.0:
 		return
@@ -208,9 +484,8 @@ func selidiki_suara(posisi: Vector3, durasi: float = 10.0) -> void:
 	has_target = false
 	patrol_wait = 0.0
 	_chase_repath_timer = 0.0
-	print("GURU DENGAR SUARA BOLA! menuju: ", posisi)
+	print("GURU DENGAR SUARA! menuju: ", posisi)
 
-# dipanggil tong sampah / alarm: guru ngejar & tahu posisi pemain
 func dengar_alarm(_posisi: Vector3 = Vector3.ZERO) -> void:
 	alert(alert_duration)
 
@@ -223,18 +498,20 @@ func alert(duration: float = 15.0) -> void:
 	print("GURU DENGAR ALARM! ngejar selama ", duration, " detik")
 
 
+# =====================================================================
+# HUD & AUDIO HELPERS
+# =====================================================================
+
 func _update_stun_hud(sisa: float) -> void:
 	for hud_node in get_tree().get_nodes_in_group("hud"):
 		if hud_node != null and is_instance_valid(hud_node) and hud_node.has_method("set_guru_stun_timer"):
 			hud_node.call("set_guru_stun_timer", sisa, _stun_total)
-
 
 func _stop_audio() -> void:
 	if _footstep_player and _footstep_player.playing:
 		_footstep_player.stop()
 	if _chase_music_player and _chase_music_player.playing:
 		_chase_music_player.stop()
-
 
 func _update_audio(is_moving: bool, is_running: bool, is_chasing: bool) -> void:
 	if _footstep_player != null:
@@ -283,6 +560,11 @@ func _play(anim_name: String) -> void:
 	if anim.current_animation != anim_name:
 		anim.play(anim_name, 0.2)
 
+
+# =====================================================================
+# MAIN PHYSICS LOOP
+# =====================================================================
+
 func _physics_process(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= gravity * delta
@@ -291,6 +573,11 @@ func _physics_process(delta: float) -> void:
 
 	if caught:
 		_stop_audio()
+		move_and_slide()
+		return
+
+	if not _nav_ready:
+		_play(anim_idle)
 		move_and_slide()
 		return
 
@@ -304,7 +591,7 @@ func _physics_process(delta: float) -> void:
 	if investigate_left > 0.0:
 		investigate_left -= delta
 
-	# --- lagi pingsan: diam di tempat ---
+	# --- stunned ---
 	if stun_left > 0.0:
 		stun_left = maxf(0.0, stun_left - delta)
 		_update_stun_hud(stun_left)
@@ -330,7 +617,24 @@ func _physics_process(delta: float) -> void:
 	if player != null:
 		dist = global_position.distance_to(player.global_position)
 
-	# --- tangkap ---
+	# --- Update line of sight (throttled) ---
+	_los_timer -= delta
+	if _los_timer <= 0.0:
+		_los_timer = 0.2
+		if can_hunt and dist <= eff_detect:
+			_can_see = _can_see_player()
+		else:
+			_can_see = false
+		if _can_see and player != null:
+			_last_seen_pos = player.global_position
+
+	# --- Try open nearby doors (more frequent when moving fast/chasing) ---
+	_door_check_timer -= delta
+	if _door_check_timer <= 0.0:
+		_door_check_timer = 0.25 if (_can_see or alert_left > 0.0) else 0.45
+		_try_open_nearby_doors()
+
+	# --- catch ---
 	if can_hunt and dist <= catch_distance:
 		catch_timer += delta
 		_play(anim_idle)
@@ -342,8 +646,19 @@ func _physics_process(delta: float) -> void:
 	else:
 		catch_timer = 0.0
 
-	# --- kejar, selidiki suara bola, atau patroli keliling sekolah ---
-	if can_hunt and (dist <= eff_detect or alert_left > 0.0):
+	# --- chase / investigate / patrol ---
+	# Chase if: LOS + range, OR alert active (alarm/trap knows player pos)
+	var should_chase := can_hunt and ((_can_see and dist <= eff_detect) or alert_left > 0.0)
+
+	# Lost sight while chasing → investigate last known position
+	if not should_chase and _was_in_chase_state and _last_seen_pos != Vector3.ZERO:
+		if investigate_left <= 0.0:
+			investigate_target = _last_seen_pos
+			investigate_left = 10.0
+		_last_seen_pos = Vector3.ZERO
+
+	if should_chase:
+		_was_in_chase_state = true
 		has_target = false
 		patrol_wait = 0.0
 		investigate_left = 0.0
@@ -351,54 +666,100 @@ func _physics_process(delta: float) -> void:
 		_chase(delta, is_running, eff_run_spd if is_running else eff_walk_spd)
 		_update_audio(true, is_running, true)
 	elif investigate_left > 0.0:
+		_was_in_chase_state = false
 		_investigate(delta, eff_walk_spd * 1.25)
 		_update_audio(true, false, false)
 	else:
+		_was_in_chase_state = false
 		_chase_repath_timer = 0.0
 		var moving := _patrol(delta, eff_patrol_spd)
 		_update_audio(moving, false, false)
 
 	move_and_slide()
 
-func _chase(delta: float, running: bool, spd: float) -> void:
-	_chase_repath_timer -= delta
-	if _chase_repath_timer <= 0.0:
-		_chase_repath_timer = 0.2
-		agent.target_position = player.global_position
-	var dir := agent.get_next_path_position() - global_position
-	dir.y = 0
-	if dir.length() < 0.05:   # navmesh kosong -> kejar lurus
-		dir = player.global_position - global_position
-		dir.y = 0
+
+# =====================================================================
+# MOVEMENT — chase, investigate, patrol
+# =====================================================================
+
+func _face_direction(dir: Vector3) -> void:
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	if flat.length_squared() < 0.001:
+		return
+	look_at(global_position + flat.normalized(), Vector3.UP)
+
+
+func _steer_nav(target_pos: Vector3, spd: float, anim_name: String, repath_interval: float, is_patrol: bool) -> bool:
+	var nav_map := agent.get_navigation_map()
+	var nav_target := _snap_to_nav(nav_map, target_pos)
+
+	_chase_repath_timer -= get_physics_process_delta_time()
+	if _chase_repath_timer <= 0.0 or agent.target_position.distance_squared_to(nav_target) > 0.16:
+		_chase_repath_timer = repath_interval
+		agent.target_position = nav_target
+
+	var next_pos := agent.get_next_path_position()
+	var dir := next_pos - global_position
+	dir.y = 0.0
+	if dir.length_squared() < 0.0025:
+		dir = nav_target - global_position
+		dir.y = 0.0
+	if dir.length_squared() < 0.0001:
+		_play(anim_idle)
+		return false
+
 	dir = dir.normalized()
+
+	# Skip locked closed doors if patrolling toward them
+	if is_patrol and _has_blocking_locked_door_ahead(dir):
+		return false
+
+	# Unstick nudge if temporarily wedged against furniture/doorframe
+	var dt := get_physics_process_delta_time()
+	if _unstick_timer > 0.0:
+		_unstick_timer -= dt
+		var side := Vector3(-dir.z, 0.0, dir.x) * _unstick_side
+		var nudge := (dir * 0.35 + side * 0.9).normalized()
+		velocity.x = nudge.x * spd
+		velocity.z = nudge.z * spd
+		_face_direction(nudge)
+		_play(anim_name)
+		return true
+
+	_move_stuck_timer += dt
+	if _move_stuck_timer >= 0.9:
+		_move_stuck_timer = 0.0
+		var moved := Vector2(global_position.x - _move_last_pos.x, global_position.z - _move_last_pos.z).length()
+		_move_last_pos = global_position
+		if moved < 0.22:
+			_try_open_nearby_doors()
+			if is_patrol:
+				return false
+			_unstick_side = -_unstick_side
+			_unstick_timer = 0.45
+			_chase_repath_timer = 0.0
+
 	velocity.x = dir.x * spd
 	velocity.z = dir.z * spd
-	if dir.length() > 0.01:
-		look_at(global_position + dir, Vector3.UP)
-	_play(anim_run if running else anim_walk)
+	_face_direction(dir)
+	_play(anim_name)
+	return true
 
-func _investigate(delta: float, spd: float) -> void:
+
+func _chase(_delta: float, running: bool, spd: float) -> void:
+	_steer_nav(player.global_position, spd, anim_run if running else anim_walk, 0.15, false)
+
+
+func _investigate(_delta: float, spd: float) -> void:
 	var to := investigate_target - global_position
-	to.y = 0
-	if to.length() < 1.5:
+	to.y = 0.0
+	if to.length() < 1.3:
 		investigate_left = 0.0
-		patrol_wait = 2.0
+		patrol_wait = 0.6
 		_play(anim_idle)
 		return
-	_chase_repath_timer -= delta
-	if _chase_repath_timer <= 0.0:
-		_chase_repath_timer = 0.35
-		agent.target_position = investigate_target
-	var dir := agent.get_next_path_position() - global_position
-	dir.y = 0
-	if dir.length() < 0.05:
-		dir = to
-	dir = dir.normalized()
-	velocity.x = dir.x * spd
-	velocity.z = dir.z * spd
-	if dir.length() > 0.01:
-		look_at(global_position + dir, Vector3.UP)
-	_play(anim_walk)
+	_steer_nav(investigate_target, spd, anim_walk, 0.25, false)
+
 
 func _patrol(delta: float, spd: float) -> bool:
 	if patrol_wait > 0.0:
@@ -410,60 +771,63 @@ func _patrol(delta: float, spd: float) -> bool:
 		_pick_patrol_target()
 
 	var to := patrol_target - global_position
-	to.y = 0
+	to.y = 0.0
 	patrol_stuck += delta
 	_stuck_check_timer += delta
-	if _stuck_check_timer >= 2.5:
+	if _stuck_check_timer >= 1.6:
 		_stuck_check_timer = 0.0
-		if global_position.distance_to(_last_pos) < 0.25:
-			has_target = false
-			patrol_wait = 0.3
-			_last_pos = global_position
-			return false
+		var moved := Vector2(global_position.x - _last_pos.x, global_position.z - _last_pos.z).length()
 		_last_pos = global_position
+		if moved < 0.25:
+			_try_open_nearby_doors()
+			has_target = false
+			patrol_wait = 0.05
+			return false
 
-	if to.length() < 1.2 or patrol_stuck > 16.0:
+	if to.length() < 1.2 or patrol_stuck > 22.0 or (agent.is_navigation_finished() and to.length() < 2.0):
 		has_target = false
 		patrol_wait = randf_range(patrol_wait_min, patrol_wait_max)
 		return false
 
-	if agent.target_position.distance_squared_to(patrol_target) > 0.01:
-		agent.target_position = patrol_target
-	var dir := agent.get_next_path_position() - global_position
-	dir.y = 0
-	if dir.length() < 0.05:
-		dir = to
-	dir = dir.normalized()
-	velocity.x = dir.x * spd
-	velocity.z = dir.z * spd
-	if dir.length() > 0.01:
-		look_at(global_position + dir, Vector3.UP)
-	_play(anim_walk)
+	var ok := _steer_nav(patrol_target, spd, anim_walk, 0.45, true)
+	if not ok:
+		has_target = false
+		patrol_wait = 0.05
+		return false
 	return true
 
+
 func _pick_patrol_target() -> void:
-	var p := home
-	if not _school_waypoints.is_empty():
-		var kandidat: Array[Vector3] = []
-		for wp in _school_waypoints:
-			if wp.distance_to(global_position) >= 8.0:
-				kandidat.append(wp)
-		if not kandidat.is_empty():
-			p = kandidat[randi() % kandidat.size()]
-		else:
-			p = _school_waypoints[randi() % _school_waypoints.size()]
-	else:
-		p = home + Vector3(
-			randf_range(-patrol_radius, patrol_radius), 0.0,
-			randf_range(-patrol_radius, patrol_radius))
-	var snap_pt := NavigationServer3D.map_get_closest_point(agent.get_navigation_map(), p)
-	if snap_pt != Vector3.ZERO:
-		p = snap_pt
-	patrol_target = p
+	# Sequential patrol: visit all waypoints in shuffled order -> covers entire school
+	if _shuffled_waypoints.is_empty():
+		_shuffle_patrol_order()
+	if _patrol_visit_index >= _shuffled_waypoints.size():
+		_shuffle_patrol_order()
+
+	# Prefer waypoints at least 6m away from current position so Guru leaves spawn/corners
+	var attempts := 0
+	var p := _shuffled_waypoints[_patrol_visit_index]
+	while p.distance_to(global_position) < 6.0 and attempts < _shuffled_waypoints.size():
+		_patrol_visit_index = (_patrol_visit_index + 1) % _shuffled_waypoints.size()
+		p = _shuffled_waypoints[_patrol_visit_index]
+		attempts += 1
+	_patrol_visit_index = (_patrol_visit_index + 1) % _shuffled_waypoints.size()
+
+	var nav_map := agent.get_navigation_map()
+	var snap_pt := _snap_to_nav(nav_map, p)
+	patrol_target = snap_pt
+	agent.target_position = snap_pt
 	has_target = true
 	patrol_stuck = 0.0
 	_stuck_check_timer = 0.0
+	_move_stuck_timer = 0.0
 	_last_pos = global_position
+	_move_last_pos = global_position
+
+
+# =====================================================================
+# CATCH PLAYER
+# =====================================================================
 
 func _catch_player() -> void:
 	if caught:

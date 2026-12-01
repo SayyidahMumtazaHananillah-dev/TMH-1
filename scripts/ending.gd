@@ -9,7 +9,7 @@ const NARASI := "narasi"
 
 enum Phase { INTRO, DIALOG, TRANSITION, TITLE_WAIT, TITLE_READY, LEAVING }
 
-@export_file("*.tscn") var main_menu_path: String = ""
+@export_file("*.tscn") var main_menu_path: String = "res://scenes/cutscenes/credits.tscn"
 
 @export_group("Fokus Pembicara")
 @export var active_color := Color(1.0, 1.0, 1.0, 1.0)

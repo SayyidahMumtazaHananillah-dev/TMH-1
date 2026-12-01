@@ -18,6 +18,7 @@ var rolling_door_kantin_terbuka: bool = false
 
 
 func _ready() -> void:
+	Engine.max_fps = 60
 	_perbarui_sisa_kesempatan()
 
 
